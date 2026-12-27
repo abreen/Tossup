@@ -1,5 +1,6 @@
 import pytest
-from tossup.cli import hook, Coordinator, Refused
+
+from tossup.cli import Coordinator, Refused, hook
 
 
 def test_hook(tmp_path):

@@ -75,7 +75,7 @@ class Coordinator:
             time.sleep(0.15)
         with self.protect(session, "owned"):
             for name, target in targets.items():
-                if name in self.apps:
+                if name in self.apps and target is not None:
                     self.apps[name].prepare(Path(root), target)
         return "owned"
 
@@ -111,7 +111,7 @@ class Coordinator:
         with self.transaction() as db:
             path, targets = self.owner(db, session)
             name = self.servers[server]
-            if not call or name not in targets or Path(root).resolve() != path:
+            if not call or targets.get(name) is None or Path(root).resolve() != path:
                 raise Refused(f"Acquire {name} in this worktree first")
             db.execute("INSERT INTO calls VALUES(?,?,?)", (session, call, server))
         if name in self.apps:
@@ -134,6 +134,21 @@ class Coordinator:
         if db.execute("SELECT 1 FROM calls WHERE session=?", (session,)).fetchone():
             raise Refused("Outstanding operation. Check completion before recovery")
 
+    @contextmanager
+    def operation(self, session, resource, *companions):
+        with self.transaction() as db:
+            root, targets = self.owner(db, session)
+            self.idle(db, session)
+            if (
+                not {resource, *companions} <= targets.keys()
+                or targets[resource] is None
+            ):
+                raise Refused(f"Acquire {resource} together with {companions}")
+            self.phase(db, session, "busy")
+        with self.protect(session, "owned"):
+            self.apps[resource].verify(root, targets[resource])
+            yield root, targets[resource]
+
     def release(self, session):
         with self.transaction() as db:
             if db.execute(
@@ -145,7 +160,7 @@ class Coordinator:
             self.phase(db, session, "releasing")
         with self.protect(session, None):
             for name, target in targets.items():
-                if name in self.apps:
+                if name in self.apps and target is not None:
                     self.apps[name].release(root, target)
 
     def reconcile(self, session):

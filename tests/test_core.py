@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
+
 import pytest
+
 from tossup.core import Coordinator, Refused
 
 

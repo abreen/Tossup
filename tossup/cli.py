@@ -1,8 +1,9 @@
+import importlib.util
 import json
 import os
 import sys
-import importlib.util
 from pathlib import Path
+
 from .core import Coordinator, Refused
 
 
@@ -60,8 +61,8 @@ def serve(c, key, root):
         return dict(resources=c.servers, requests=c.status(), session=key)
 
     @api.tool()
-    def acquire(targets: dict[str, str], wait: float = 0) -> str:
-        """Map each resource to a checkout-relative target or an empty string. Retry queued requests with identical arguments."""
+    def acquire(targets: dict[str, str | None], wait: float = 0) -> str:
+        """Map each resource to a checkout-relative target or an empty string. Null reserves a companion without opening it or authorizing calls. Retry queued requests with identical arguments."""
         return c.acquire(key, root, targets, wait)
 
     @api.tool()
@@ -77,6 +78,9 @@ def serve(c, key, root):
         c.release(key)
         return "released"
 
+    from .projects import asset_tools
+
+    asset_tools(api, c, root)
     for name, app in c.apps.items():
         if hasattr(app, "tools"):
             app.tools(api, c, key, root)
@@ -90,6 +94,18 @@ def main():
         c = load(home)
         if command == "status":
             print(json.dumps(c.status(), indent=2))
+        elif command in {"register", "archive", "restore", "staged", "projects"}:
+            from .projects import Projects
+
+            p = Projects(c)
+            if command == "register":
+                p.register(args[0], args[1], args[2:])
+            elif command == "projects":
+                print(json.dumps(p.list()))
+            elif command == "staged":
+                p.assets(Path.cwd(), "staged")
+            else:
+                p.archive(args[0], command == "archive")
         elif command == "hook":
             hook(c, json.load(sys.stdin), os.environ["TOSSUP_SESSION"])
         elif command == "mcp":
@@ -99,7 +115,8 @@ def main():
                 Path(os.environ["TOSSUP_ROOT"]).resolve(strict=True),
             )
         elif command == "run":
-            import subprocess, uuid
+            import subprocess
+            import uuid
 
             raise SystemExit(
                 subprocess.call(
