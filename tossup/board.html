@@ -49,6 +49,6 @@ async function refresh(){
 $('create').onsubmit=e=>{e.preventDefault();send('Add',{project:$('project').value,title:$('titleBox').value,brief:$('brief').value,model:$('model').value})}
 $('register').onclick=()=>{let name=prompt('Name'),root=prompt('Primary worktree'),ext=prompt('Claimable extensions, comma separated');if(name&&root)send('Register',{name,root,extensions:(ext||'').split(',').map(x=>x.trim()).filter(Boolean)})}
 $('toggle').onclick=()=>send('Pause',{paused:!data.paused})
-$('reserve').onclick=()=>{let root=prompt('Worktree'),resource=prompt('Resource'),target=prompt('Relative target','');if(root&&resource&&target!==null)send('Reserve',{root,targets:{[resource]:target}})}
+$('reserve').onclick=()=>{let root=prompt('Worktree'),resource=prompt('Resource'),target=prompt('Relative target','');let pid=prompt('Existing operator process ID, or leave blank to prepare normally');if(root&&resource&&target!==null&&pid!==null)send('Reserve',{root,targets:{[resource]:target},pid:pid?Number(pid):null})}
 refresh();setInterval(refresh,3000)
 </script></html>

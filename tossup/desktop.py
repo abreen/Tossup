@@ -53,7 +53,9 @@ def web(factory, key):
         elif op == "Recover":
             c.reconcile(data["session"])
         elif op == "Reserve":
-            return c.acquire("operator", data["root"], data["targets"])
+            return c.acquire(
+                "operator", data["root"], data["targets"], adopt_pid=data.get("pid")
+            )
         elif op == "Archive":
             b.projects.archive(**data)
         elif op == "Register":

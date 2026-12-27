@@ -5,8 +5,16 @@ from pathlib import Path
 from .core import Refused
 
 
+def interpreter():
+    return (
+        str(Path(sys.executable).with_name("python.exe"))
+        if os.name == "nt"
+        else sys.executable
+    )
+
+
 def hooks(client):
-    command = f'"{sys.executable}" -m tossup.cli hook'
+    command = f'"{interpreter()}" -m tossup.cli hook'
     if client == "codex" and os.name == "nt":
         command = "& " + command
     events = ["PreToolUse", "PostToolUse"]
@@ -95,6 +103,31 @@ def toml(value):
     return json.dumps(value)
 
 
+def connections(settings, agent):
+    servers = {name: dict(cfg) for name, cfg in settings.get("native", {}).items()}
+    if set(servers) - settings["servers"].keys():
+        raise Refused("Map native servers before use")
+    servers["tossup"] = dict(command=interpreter(), args=["-m", "tossup.cli", "mcp"])
+    if agent == "claude":
+        for cfg in servers.values():
+            if "url" in cfg:
+                cfg.setdefault("type", "http")
+        return [
+            "--settings",
+            json.dumps(dict(hooks=hooks(agent))),
+            "--mcp-config",
+            json.dumps(dict(mcpServers=servers)),
+        ]
+    if agent != "codex":
+        raise Refused("Unknown client")
+    servers["tossup"]["env_vars"] = ["TOSSUP_HOME", "TOSSUP_ROOT", "TOSSUP_SESSION"]
+    flags = []
+    for section, items in [("hooks", hooks(agent)), ("mcp_servers", servers)]:
+        for k, v in items.items():
+            flags.extend(["-c", f"{section}.{k}={toml(v)}"])
+    return flags
+
+
 class Factory:
     def __init__(self, board, settings):
         self.board = board
@@ -133,22 +166,14 @@ class Factory:
                 TOSSUP_SESSION=run,
                 TOSSUP_HOME=str(Path(self.board.c.database).parent),
             )
-            servers = dict(self.settings.get("native", {}))
-            if set(servers) - self.board.c.servers.keys():
-                raise Refused("Map native servers before factory use")
-            servers["tossup"] = dict(
-                command=sys.executable, args=["-m", "tossup.cli", "mcp"]
-            )
+            flags = connections(self.settings, agent)
             if agent == "claude":
                 args = [
                     cfg.get("exe", "claude"),
                     "-p",
                     prompt,
                     "--strict-mcp-config",
-                    "--settings",
-                    json.dumps(dict(hooks=hooks(agent))),
-                    "--mcp-config",
-                    json.dumps(dict(mcpServers=servers)),
+                    *flags,
                     "--output-format",
                     "stream-json",
                     "--verbose",
@@ -166,17 +191,7 @@ class Factory:
                         args.extend([flag, value])
             elif agent == "codex":
                 args = [cfg.get("exe", "codex"), "app-server"]
-                servers["tossup"]["env_vars"] = [
-                    "TOSSUP_HOME",
-                    "TOSSUP_ROOT",
-                    "TOSSUP_SESSION",
-                ]
-                for section, items in [
-                    ("hooks", hooks(agent)),
-                    ("mcp_servers", servers),
-                ]:
-                    for k, v in items.items():
-                        args.extend(["-c", f"{section}.{k}={toml(v)}"])
+                args.extend(flags)
             else:
                 raise Refused("Unverified client")
             with (Path(env["TOSSUP_HOME"]) / f"worker-{t['id']}.log").open("a") as log:
@@ -289,8 +304,10 @@ class Factory:
                         for h in row["hooks"]
                         if h.get("enabled")
                         and h.get("trustStatus") in ("trusted", "managed")
-                        and "tossup.cli hook"
-                        in str(h.get("command", h.get("handler", h)))
+                        and h.get("command")
+                        == hooks("codex")["PreToolUse"][0]["hooks"][0]["command"]
+                        and h.get("matcher") == "^mcp__"
+                        and not h.get("async")
                     }
                     if not {"preToolUse", "postToolUse"} <= trusted:
                         raise Refused(

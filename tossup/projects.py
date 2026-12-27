@@ -112,6 +112,9 @@ class Projects:
 
         files = set()
         for path in paths:
+            for app in self.c.apps.values():
+                if hasattr(app, "asset_path"):
+                    path = app.asset_path(root, path)
             target = (root / path).resolve()
             target.relative_to(root)
             group = [

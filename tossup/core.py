@@ -44,18 +44,21 @@ class Coordinator:
                 )
             ]
 
-    def acquire(self, session, root, targets, wait=0):
+    def acquire(self, session, root, targets, wait=0, *, adopt_pid=None):
         root = str(Path(root).resolve(strict=True))
         if not session or not targets or set(targets) - set(self.servers.values()):
             raise Refused("Specify a session and registered resources")
+        if adopt_pid is not None and (len(targets) != 1 or session != "operator"):
+            raise Refused("Only the operator may adopt one process")
         encoded = json.dumps(targets, sort_keys=True)
         until = time.monotonic() + wait
+        with self.transaction() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO requests VALUES(?,?,?,'queued','')",
+                (session, root, encoded),
+            )
         while True:
             with self.transaction() as db:
-                db.execute(
-                    "INSERT OR IGNORE INTO requests VALUES(?,?,?,'queued','')",
-                    (session, root, encoded),
-                )
                 blocked = False
                 for row in db.execute("SELECT * FROM requests ORDER BY rowid"):
                     if row["session"] == session:
@@ -67,6 +70,8 @@ class Coordinator:
                             return row["phase"]
                         break
                     blocked |= bool(targets.keys() & json.loads(row["targets"]).keys())
+                else:
+                    raise Refused("Reservation was cancelled")
                 if not blocked:
                     self.phase(db, session, "preparing")
                     break
@@ -76,7 +81,10 @@ class Coordinator:
         with self.protect(session, "owned"):
             for name, target in targets.items():
                 if name in self.apps and target is not None:
-                    self.apps[name].prepare(Path(root), target)
+                    if adopt_pid is not None:
+                        self.apps[name].adopt(Path(root), target, adopt_pid)
+                    else:
+                        self.apps[name].prepare(Path(root), target)
         return "owned"
 
     def phase(self, db, session, phase, reason=""):
@@ -149,7 +157,7 @@ class Coordinator:
             self.apps[resource].verify(root, targets[resource])
             yield root, targets[resource]
 
-    def release(self, session):
+    def release(self, session, close=None):
         with self.transaction() as db:
             if db.execute(
                 "DELETE FROM requests WHERE session=? AND phase='queued'", (session,)
@@ -161,7 +169,11 @@ class Coordinator:
         with self.protect(session, None):
             for name, target in targets.items():
                 if name in self.apps and target is not None:
-                    self.apps[name].release(root, target)
+                    if name == close:
+                        self.apps[name].verify(root, target)
+                        self.apps[name].close()
+                    else:
+                        self.apps[name].release(root, target)
 
     def reconcile(self, session):
         """Operator only, after checking outstanding work and preserving edits."""

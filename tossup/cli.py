@@ -20,7 +20,7 @@ def load(home):
 
 def hook(c, event, key):
     name = event.get("tool_name", "")
-    for server in c.servers:
+    for server in sorted(c.servers, key=len, reverse=True):
         if not name.startswith("mcp__" + server + "__"):
             continue
         session = event["session_id"]
@@ -94,7 +94,9 @@ def serve(c, key, root):
 def main():
     try:
         command, *args = sys.argv[1:]
-        home = Path(os.environ["TOSSUP_HOME"]).resolve(strict=True)
+        home = Path(
+            args[0] if command == "desktop" and args else os.environ["TOSSUP_HOME"]
+        ).resolve(strict=True)
         c = load(home)
         if command == "desktop":
             from .desktop import desktop
@@ -130,16 +132,20 @@ def main():
             import subprocess
             import uuid
 
-            raise SystemExit(
-                subprocess.call(
-                    args,
-                    env=dict(
-                        os.environ,
-                        TOSSUP_SESSION=uuid.uuid4().hex,
-                        TOSSUP_ROOT=str(Path.cwd()),
-                    ),
-                )
+            from .workers import connections
+
+            key = uuid.uuid4().hex
+            client = Path(args[0]).stem.lower()
+            config = json.loads((home / "settings.json").read_text("utf8"))
+            flags = connections(config, client)
+            code = subprocess.call(
+                [args[0], *flags, *args[1:]],
+                env=dict(os.environ, TOSSUP_SESSION=key, TOSSUP_ROOT=str(Path.cwd())),
             )
+            for item in c.status():
+                if item["session"] == key:
+                    c.release(key)
+            raise SystemExit(code)
         else:
             raise Refused("Use run, mcp, status or hook")
     except Exception as error:
