@@ -1,0 +1,122 @@
+import json
+import os
+import sys
+import importlib.util
+from pathlib import Path
+from .core import Coordinator, Refused
+
+
+def load(home):
+    settings = json.loads((home / "settings.json").read_text("utf8"))
+    apps = {}
+    for resource, cfg in settings.get("apps", {}).items():
+        spec = importlib.util.spec_from_file_location(resource, home / cfg["module"])
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        apps[resource] = getattr(module, cfg["class"])(home, **cfg["options"])
+    return Coordinator(home / "state.sqlite", settings["servers"], apps)
+
+
+def hook(c, event, key):
+    name = event.get("tool_name", "")
+    for server in c.servers:
+        if not name.startswith("mcp__" + server + "__"):
+            continue
+        session = event["session_id"]
+        if not key or not session:
+            raise Refused("Missing session identity")
+        with c.transaction() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS bindings(key TEXT PRIMARY KEY,session TEXT)"
+            )
+            db.execute("INSERT OR IGNORE INTO bindings VALUES(?,?)", (key, session))
+            if (
+                db.execute(
+                    "SELECT session FROM bindings WHERE key=?", (key,)
+                ).fetchone()[0]
+                != session
+            ):
+                raise Refused("Start each client with its own Tossup session")
+        args = (key, server, event["tool_use_id"])
+        match event["hook_event_name"]:
+            case "PreToolUse":
+                c.begin(*args, event["cwd"])
+            case "PostToolUse":
+                c.finish(*args)
+            case "PostToolUseFailure":
+                pass  # uncertain execution requires reconciliation
+            case _:
+                raise Refused("Unrecognized tool event")
+        return
+
+
+def serve(c, key, root):
+    from mcp.server.fastmcp import FastMCP
+
+    api = FastMCP("Tossup")
+
+    @api.tool()
+    def status() -> dict:
+        return dict(resources=c.servers, requests=c.status(), session=key)
+
+    @api.tool()
+    def acquire(targets: dict[str, str], wait: float = 0) -> str:
+        """Map each resource to a checkout-relative target or an empty string. Retry queued requests with identical arguments."""
+        return c.acquire(key, root, targets, wait)
+
+    @api.tool()
+    def wait(seconds: float = 10) -> str:
+        for r in c.status():
+            if r["session"] == key:
+                return acquire(r["targets"], seconds)
+        raise Refused("No pending request")
+
+    @api.tool()
+    def release() -> str:
+        """Save and release this reservation or cancel the queue entry."""
+        c.release(key)
+        return "released"
+
+    for name, app in c.apps.items():
+        if hasattr(app, "tools"):
+            app.tools(api, c, key, root)
+    api.run()
+
+
+def main():
+    try:
+        command, *args = sys.argv[1:]
+        home = Path(os.environ["TOSSUP_HOME"]).resolve(strict=True)
+        c = load(home)
+        if command == "status":
+            print(json.dumps(c.status(), indent=2))
+        elif command == "hook":
+            hook(c, json.load(sys.stdin), os.environ["TOSSUP_SESSION"])
+        elif command == "mcp":
+            serve(
+                c,
+                os.environ["TOSSUP_SESSION"],
+                Path(os.environ["TOSSUP_ROOT"]).resolve(strict=True),
+            )
+        elif command == "run":
+            import subprocess, uuid
+
+            raise SystemExit(
+                subprocess.call(
+                    args,
+                    env=dict(
+                        os.environ,
+                        TOSSUP_SESSION=uuid.uuid4().hex,
+                        TOSSUP_ROOT=str(Path.cwd()),
+                    ),
+                )
+            )
+        else:
+            raise Refused("Use run, mcp, status or hook")
+    except Exception as error:
+        print(f"Tossup refused: {error}", file=sys.stderr)
+        raise SystemExit(2)
+
+
+if __name__ == "__main__":
+    main()

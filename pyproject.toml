@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tossup"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["mcp>=1.20,<2", "psutil>=6", "pystray>=0.19"]
+license = {text = "MIT"}
+
+[project.scripts]
+tossup = "tossup.cli:main"
+
+[tool.setuptools]
+packages = ["tossup"]
