@@ -80,6 +80,10 @@ def serve(c, key, root):
 
     from .projects import asset_tools
 
+    from .board import Board
+    from .workers import worker_tools
+
+    worker_tools(api, Board(c), key, root)
     asset_tools(api, c, root)
     for name, app in c.apps.items():
         if hasattr(app, "tools"):
@@ -92,7 +96,15 @@ def main():
         command, *args = sys.argv[1:]
         home = Path(os.environ["TOSSUP_HOME"]).resolve(strict=True)
         c = load(home)
-        if command == "status":
+        if command == "desktop":
+            from .desktop import desktop
+
+            desktop(home, c, json.loads((home / "settings.json").read_text("utf8")))
+        elif command == "preview":
+            from .workers import hooks
+
+            print(json.dumps({"hooks": hooks(args[0])}, indent=2))
+        elif command == "status":
             print(json.dumps(c.status(), indent=2))
         elif command in {"register", "archive", "restore", "staged", "projects"}:
             from .projects import Projects

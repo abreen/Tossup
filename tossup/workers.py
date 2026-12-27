@@ -1,0 +1,364 @@
+"""Run the installed clients. The board handles their permission prompts."""
+
+import json, os, sys, subprocess, threading, time
+from pathlib import Path
+from .core import Refused
+
+
+def hooks(client):
+    command = f'"{sys.executable}" -m tossup.cli hook'
+    if client == "codex" and os.name == "nt":
+        command = "& " + command
+    events = ["PreToolUse", "PostToolUse"]
+    if client == "claude":
+        events.append("PostToolUseFailure")
+    return {
+        k: [
+            dict(
+                matcher="^mcp__",
+                hooks=[dict(type="command", command=command, timeout=60)],
+            )
+        ]
+        for k in events
+    }
+
+
+def worker_tools(api, board, key, root):
+    def current():
+        for t in board.tasks():
+            if t["run"] == key and t["tree"] == str(root):
+                return t
+
+    @api.tool()
+    def draft_task(title: str, brief: str, model: str = "") -> int:
+        return board.add(
+            board.projects.find(root)["name"], title, brief, model, "agent"
+        )
+
+    if not current():
+        return
+
+    @api.tool()
+    def task_read() -> dict:
+        t = current()
+        with board.c.transaction() as db:
+            return dict(
+                task=t,
+                history=[
+                    dict(r)
+                    for r in db.execute(
+                        "SELECT * FROM history WHERE task=?", (t["id"],)
+                    )
+                ],
+            )
+
+    @api.tool()
+    def task_note(text: str, files: list[str] | None = None) -> str:
+        board.report(key, "Note", text + "\n" + "\n".join(files or []))
+        return "recorded"
+
+    @api.tool()
+    def task_ask(question: str) -> str:
+        board.report(key, "Needs you", question)
+        return "Stop now. The operator can resume this session."
+
+    @api.tool()
+    def task_reject(reason: str) -> str:
+        board.report(key, "Backlog", reason)
+        return "Returned for editing"
+
+    @api.tool()
+    def task_finish(summary: str) -> str:
+        """Commit the work and release all resources before requesting review."""
+        board.report(key, "Review", summary)
+        return "Submitted for review"
+
+    @api.tool()
+    def approve(tool_name: str, input: dict, tool_use_id: str = "") -> dict:
+        decision, reason = board.ask(
+            key, dict(tool=tool_name, input=input, id=tool_use_id)
+        )
+        if decision == "allow":
+            return dict(behavior="allow", updatedInput=input)
+        return dict(behavior="deny", message=reason or "Denied")
+
+
+def toml(value):
+    if isinstance(value, dict):
+        return (
+            "{"
+            + ",".join(json.dumps(k) + "=" + toml(v) for k, v in value.items())
+            + "}"
+        )
+    if isinstance(value, list):
+        return "[" + ",".join(map(toml, value)) + "]"
+    return json.dumps(value)
+
+
+class Factory:
+    def __init__(self, board, settings):
+        self.board = board
+        self.settings = settings
+        self.running = {}
+        self.paused = True
+
+    def pump(self):
+        if not self.paused and (task := self.board.take(self.settings)):
+            threading.Thread(target=self.work, args=(task,), daemon=True).start()
+
+    def work(self, t):
+        error = ""
+        run = t["run"]
+        try:
+            tree = self.board.prepare(t)
+            cfg = self.settings["models"][t["model"]]
+            agent = cfg["agent"]
+            with self.board.c.transaction() as db:
+                history = [
+                    r[0]
+                    for r in db.execute(
+                        "SELECT body FROM history WHERE task=? ORDER BY id", (t["id"],)
+                    )
+                ]
+            prompt = (
+                "Work only on the task branch. Use Tossup for reservations. Commit, release and call task_finish for review, or task_ask and stop. Never merge or push.\n"
+                + "\n".join([t["title"], t["brief"], *history])
+            )
+            path = self.settings.get("factory_prompt")
+            if path:
+                prompt = Path(path).read_text() + "\n" + prompt
+            env = dict(
+                os.environ,
+                TOSSUP_ROOT=str(tree),
+                TOSSUP_SESSION=run,
+                TOSSUP_HOME=str(Path(self.board.c.database).parent),
+            )
+            servers = dict(self.settings.get("native", {}))
+            if set(servers) - self.board.c.servers.keys():
+                raise Refused("Map native servers before factory use")
+            servers["tossup"] = dict(
+                command=sys.executable, args=["-m", "tossup.cli", "mcp"]
+            )
+            if agent == "claude":
+                args = [
+                    cfg.get("exe", "claude"),
+                    "-p",
+                    prompt,
+                    "--strict-mcp-config",
+                    "--settings",
+                    json.dumps(dict(hooks=hooks(agent))),
+                    "--mcp-config",
+                    json.dumps(dict(mcpServers=servers)),
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--permission-prompt-tool",
+                    "mcp__tossup__approve",
+                    "--allowedTools",
+                    "mcp__tossup__task_*",
+                ]
+                for flag, value in [
+                    ("--resume", t["conversation"]),
+                    ("--model", cfg.get("model")),
+                    ("--effort", cfg.get("effort")),
+                ]:
+                    if value:
+                        args.extend([flag, value])
+            elif agent == "codex":
+                args = [cfg.get("exe", "codex"), "app-server"]
+                servers["tossup"]["env_vars"] = [
+                    "TOSSUP_HOME",
+                    "TOSSUP_ROOT",
+                    "TOSSUP_SESSION",
+                ]
+                for section, items in [
+                    ("hooks", hooks(agent)),
+                    ("mcp_servers", servers),
+                ]:
+                    for k, v in items.items():
+                        args.extend(["-c", f"{section}.{k}={toml(v)}"])
+            else:
+                raise Refused("Unverified client")
+            with (Path(env["TOSSUP_HOME"]) / f"worker-{t['id']}.log").open("a") as log:
+                p = subprocess.Popen(
+                    args,
+                    env=env,
+                    cwd=tree,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=log,
+                    text=True,
+                    encoding="utf8",
+                    errors="replace",
+                )
+                self.running[t["id"]] = p
+                try:
+                    if agent == "codex":
+                        self.codex(p, t, cfg, prompt)
+                    else:
+                        p.stdin.close()
+                        self.claude(p, t)
+                    if p.wait(timeout=20):
+                        raise Refused("Client exited with an error")
+                finally:
+                    self.running.pop(t["id"], None)
+                    if p.poll() is None:
+                        p.terminate()
+            for request in self.board.c.status():
+                if request["session"] == run:
+                    self.board.c.release(run)
+        except Exception as exc:
+            error = str(exc)
+        self.board.end(run, error)
+
+    def update(self, t, **values):
+        with self.board.c.transaction() as db:
+            for k, v in values.items():
+                db.execute(f"UPDATE tasks SET {k}=? WHERE run=?", (v, t["run"]))
+
+    def usage(self, agent, percent, reset):
+        with self.board.c.transaction() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO usage VALUES(?,?,?)", (agent, percent, reset)
+            )
+
+    def claude(self, p, t):
+        complete = False
+        for line in p.stdout:
+            e = json.loads(line)
+            if e.get("session_id"):
+                self.update(t, conversation=e["session_id"])
+            if e.get("type") == "rate_limit_event":
+                info = e["rate_limit_info"]
+                if "utilization" in info:
+                    self.usage(
+                        "claude",
+                        100 * info["utilization"],
+                        info.get("resetsAt", time.time() + 3600),
+                    )
+            if e.get("type") == "result":
+                if e.get("is_error"):
+                    raise Refused(e.get("result", "Client error"))
+                u = e.get("usage", {})
+                self.update(
+                    t,
+                    cost=t["cost"] + e.get("total_cost_usd", 0),
+                    tokens=t["tokens"]
+                    + sum(
+                        u.get(k, 0)
+                        for k in (
+                            "input_tokens",
+                            "output_tokens",
+                            "cache_read_input_tokens",
+                            "cache_creation_input_tokens",
+                        )
+                    ),
+                )
+                complete = True
+        if not complete:
+            raise Refused("Worker interrupted")
+
+    def codex(self, p, t, cfg, prompt):
+        def send(**message):
+            print(json.dumps(message), file=p.stdin, flush=True)
+
+        send(
+            id=1,
+            method="initialize",
+            params=dict(
+                clientInfo=dict(name="tossup", version="1"),
+                capabilities=dict(experimentalApi=True),
+            ),
+        )
+        for line in p.stdout:
+            event = json.loads(line)
+            method = event.get("method")
+            data = event.get("params", {})
+            i = event.get("id")
+            if "error" in event:
+                raise Refused(event["error"])
+            if not method:
+                result = event["result"]
+                if i == 1:
+                    send(method="initialized")
+                    send(id=2, method="hooks/list", params=dict(cwds=[t["tree"]]))
+                if i == 2:
+                    trusted = {
+                        h.get("eventName")
+                        for row in result["data"]
+                        for h in row["hooks"]
+                        if h.get("enabled")
+                        and h.get("trustStatus") in ("trusted", "managed")
+                        and "tossup.cli hook"
+                        in str(h.get("command", h.get("handler", h)))
+                    }
+                    if not {"preToolUse", "postToolUse"} <= trusted:
+                        raise Refused(
+                            "Review both Tossup hooks under /hooks before unattended use"
+                        )
+                    params = dict(
+                        cwd=t["tree"],
+                        sandbox="workspace-write",
+                        approvalPolicy="on-request",
+                        approvalsReviewer="user",
+                        model=cfg.get("model"),
+                    )
+                    if t["conversation"]:
+                        params["threadId"] = t["conversation"]
+                    send(
+                        id=3,
+                        method="thread/resume" if t["conversation"] else "thread/start",
+                        params=params,
+                    )
+                if i == 3:
+                    thread = result["thread"]["id"]
+                    self.update(t, conversation=thread)
+                    send(
+                        id=4,
+                        method="turn/start",
+                        params=dict(
+                            threadId=thread,
+                            input=[dict(type="text", text=prompt)],
+                            effort=cfg.get("effort"),
+                        ),
+                    )
+            elif i is not None:
+                allow = (
+                    self.board.ask(t["run"], dict(method=method, details=data))[0]
+                    == "allow"
+                )
+                if method == "mcpServer/elicitation/request":
+                    reply = dict(action="accept" if allow else "decline", content={})
+                elif method == "item/permissions/requestApproval":
+                    reply = dict(
+                        permissions=data["permissions"] if allow else {}, scope="turn"
+                    )
+                elif method.endswith("/requestApproval"):
+                    reply = dict(decision="accept" if allow else "decline")
+                else:
+                    send(id=i, error=dict(code=-32601, message="Unsupported request"))
+                    continue
+                send(id=i, result=reply)
+            elif method == "thread/tokenUsage/updated":
+                u = data["tokenUsage"]["total"]
+                cached = u["cachedInputTokens"]
+                cost = (
+                    (u["inputTokens"] - cached) * cfg.get("price_in", 0)
+                    + cached * cfg.get("price_cached", 0)
+                    + u["outputTokens"] * cfg.get("price_out", 0)
+                ) / 1e6
+                self.update(t, tokens=u["totalTokens"], cost=cost)
+            elif method == "account/rateLimits/updated":
+                windows = [data["rateLimits"].get(k) for k in ("primary", "secondary")]
+                for w in sorted(filter(None, windows), key=lambda w: w["usedPercent"]):
+                    self.usage(
+                        "codex",
+                        w["usedPercent"],
+                        w.get("resetsAt") or time.time() + 3600,
+                    )
+            elif method == "turn/completed":
+                if data["turn"]["status"] != "completed":
+                    raise Refused(str(data["turn"]))
+                p.stdin.close()
+                return
+        raise Refused("Worker interrupted")

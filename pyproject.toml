@@ -14,3 +14,6 @@ tossup = "tossup.cli:main"
 
 [tool.setuptools]
 packages = ["tossup"]
+
+[tool.setuptools.package-data]
+tossup = ["board.html"]
