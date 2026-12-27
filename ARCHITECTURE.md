@@ -1,0 +1,26 @@
+# Tossup
+
+Tossup coordinates humans and agents sharing local development resources. Applications provide their own tools.
+
+## Connections
+
+Each client connects to Tossup for coordination and directly to each application's native MCP server for work. The native server owns discovery, schemas, execution, errors, images and future tools. An ordinary new upstream tool must work without a Tossup change.
+
+A client hook asks Tossup whether this session owns the mapped resource. It supplies session identity and server identity. The client retains its normal permission checks. Tossup never needs the application payload for this decision. Denials explain how to acquire access. A client's worktree alone cannot identify the owner.
+
+A successful check starts an in-flight operation. Completion ends it. A missing completion requires reconciliation before handoff. Verify each client's identity and completion events before relying on its hooks. Only a demonstrated client limitation justifies a transparent forwarding fallback. It must preserve native calls and results. Clients lacking reliable enforcement cannot run unattended on shared applications.
+
+## Ownership
+
+One scheduler handles interactive sessions, factory workers and the operator. Sessions have distinct identities even in one checkout. A reservation covers an exclusive resource or an atomic set. Queue conflicting requests fairly, permit independent work and avoid holding one resource while waiting to upgrade to a conflicting set.
+
+Resources move from available through preparation to owned, then through release to available. An uncertain result blocks reuse until recovery. Human-opened applications belong to the operator until explicitly released. Verify process, document and worktree before access. Never infer completion from elapsed time. Release may leave a healthy application open.
+
+## Responsibilities
+
+- The core owns sessions, projects, worktrees, reservations, contention and recovery state. A resource can be registered by name and server mapping alone. The core works without integrations.
+- Optional integrations inspect, prepare, save, close and recover applications. They handle dirty data, process replacement, builds, play mode and resource conflicts as applicable. Preserve unsaved work across handoff. Verify outcomes before transferring ownership.
+- Agents use status, acquire, release and waiting plus directly named lifecycle actions when available. Native tools remain on their own connections. Asset claims persist independently of application locks.
+- The board and factory manage tasks, worktrees, review, permissions, usage policy and merging. Workers use the same reservations as interactive clients. The tray exposes ownership, queue, release and recovery.
+
+This design assumes cooperative local agents. Hooks cannot isolate arbitrary code running under a shared OS account. Keep user permission policy independent of resource ownership.

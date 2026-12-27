@@ -1,0 +1,11 @@
+/private/
+/.venv/
+/.runtime/
+__pycache__/
+*.pyc
+*.sqlite*
+*.log
+/.ruff_cache/
+/dist/
+/build/
+*.egg-info/
