@@ -15,7 +15,7 @@
 
 **Many coding agents. One app. Tossup makes them take turns.**
 
-Works with Claude Code and Codex, and any app that has an MCP server.
+Works with Claude Code and Codex, and any app that has an MCP server, such as Blender.
 
 > Early release. Windows only.
 
