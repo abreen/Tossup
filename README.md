@@ -1,5 +1,18 @@
 # Tossup
 
+```text
+█████████████╗
+███████████████╗
+╚═════███████████╗
+      █████╔═██████╗
+      █████║ ╚═██████╗
+      █████║   ╚═██╔═╝
+      █████║     ╚═╝
+      █████║
+      █████║
+      ╚════╝
+```
+
 Tossup coordinates local applications across Git worktrees. A SQLite file in one operator profile holds reservations, unfinished calls, projects, asset claims, worker approvals and the board. Each client talks directly to the application's MCP server. The desktop provides the tray, browser board and factory. Interactive reservations also work when the desktop is closed.
 
 ## Windows quick start
