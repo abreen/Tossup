@@ -268,3 +268,54 @@ def use(api, tool, sent, **args):
     if result.isError:
         raise ToolError(text)
     return text
+
+
+def test_codex_worker_hears_why_it_was_denied(project):
+    p, root = project
+    settings = dict(servers=p.c.servers)
+    trusted = [
+        dict(
+            eventName=event[0].lower() + event[1:],
+            enabled=True,
+            trustStatus="trusted",
+            command=group["hooks"][0]["command"],
+            matcher=group.get("matcher"),
+        )
+        for event, groups in hooks("codex", settings, root.parent).items()
+        for group in groups
+    ]
+    asked = dict(threadId="thread", turnId="turn", command="rm data")
+    unmatched = dict(turnId=None)
+    replies = [
+        dict(id=1, result={}),
+        dict(id=2, result=dict(data=[dict(hooks=trusted)])),
+        dict(id=3, result=dict(thread=dict(id="thread"))),
+        dict(id=4, result=dict(turn=dict(id="turn"))),
+        dict(id=7, method="item/commandExecution/requestApproval", params=asked),
+        dict(id="denied", error=dict(message="cannot steer")),
+        dict(id=8, method="mcpServer/elicitation/request", params=unmatched),
+        dict(id=9, method="item/commandExecution/requestApproval", params=asked),
+        dict(method="turn/completed", params=dict(turn=dict(status="completed"))),
+    ]
+    answers = iter([("deny", "Keep the data"), ("deny", "Not now"), ("allow", "")])
+    board = SimpleNamespace(c=p.c, ask=lambda *_: next(answers))
+    sent = io.StringIO()
+    client = SimpleNamespace(
+        stdin=SimpleNamespace(write=sent.write, flush=sent.flush, close=lambda: None),
+        stdout=map(json.dumps, replies),
+    )
+    factory = Factory(board, settings)
+    factory.update = lambda *_, **__: None
+    factory.codex(client, dict(tree=str(root), conversation="", run="r"), {}, "work")
+    said = [json.loads(line) for line in sent.getvalue().splitlines()][-5:]
+    # The reason goes first, so the agent reads it together with the denial.
+    for steer, reply, reason in (
+        (said[0], said[1], "Keep the data"),
+        (said[2], said[3], "Not now"),
+    ):
+        assert steer["method"] == "turn/steer"
+        assert steer["params"]["threadId"] == "thread"
+        assert steer["params"]["expectedTurnId"] == "turn"
+        assert reason in steer["params"]["input"][0]["text"]
+        assert "decline" in reply["result"].values()
+    assert said[4] == dict(id=9, result=dict(decision="accept"))

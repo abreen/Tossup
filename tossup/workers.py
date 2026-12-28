@@ -450,6 +450,8 @@ class Factory:
             method = event.get("method")
             data = event.get("params", {})
             i = event.get("id")
+            if i == "denied" and not method:  # The turn may no longer take messages.
+                continue
             if "error" in event:
                 raise Refused(event["error"])
             if not method:
@@ -515,11 +517,25 @@ class Factory:
                             effort=cfg.get("effort"),
                         ),
                     )
+                if i == 4:
+                    turn = result["turn"]["id"]
             elif i is not None:
-                allow = (
-                    self.board.ask(t["run"], dict(method=method, details=data))[0]
-                    == "allow"
+                decision, reason = self.board.ask(
+                    t["run"], dict(method=method, details=data)
                 )
+                allow = decision == "allow"
+                if not allow and reason:
+                    # A denial has no room for a reason. Sent first, they arrive together.
+                    text = f"Your request was denied: {reason}"
+                    send(
+                        id="denied",
+                        method="turn/steer",
+                        params=dict(
+                            threadId=data.get("threadId") or thread,
+                            expectedTurnId=data.get("turnId") or turn,
+                            input=[dict(type="text", text=text)],
+                        ),
+                    )
                 if method == "mcpServer/elicitation/request":
                     reply = dict(action="accept" if allow else "decline", content={})
                 elif method == "item/permissions/requestApproval":
