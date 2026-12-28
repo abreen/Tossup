@@ -100,6 +100,10 @@ def hook(c, event, key=None):
         args = (key or session, server, event["tool_use_id"])
         match event["hook_event_name"]:
             case "PreToolUse":
+                if not turn:  # An interruption could later pass for a finished call.
+                    raise Refused(
+                        "This client sent no turn ID. Send a message in this session and try again, or update the client"
+                    )
                 c.begin(*args, checkout(event["cwd"]), agent, turn)
             case "PostToolUseFailure" if event.get("is_interrupt"):
                 # The application may still be working.

@@ -105,6 +105,18 @@ def test_integrating_main_keeps_its_assets(project):
         p.assets(tree, "staged")
 
 
+def test_extensions_ignore_case(project):
+    p, root = project
+    with p.c.transaction() as db:
+        db.execute("UPDATE projects SET extensions=?", (json.dumps([".BIN"]),))
+    (root / "one.bin").write_bytes(b"one")
+    git(root, "add", ".")
+    with pytest.raises(Refused, match="Claim one.bin"):
+        p.assets(root, "staged")
+    p.assets(root, "claim", ["one.bin"])
+    p.assets(root, "staged")
+
+
 def test_staged_hook_in_linked_worktree(project):
     _, root = project
     linked = root.parent / "checkout"

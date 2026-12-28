@@ -142,7 +142,7 @@ class Projects:
         p = self.find(root)
         project = p["name"]
         main = p["branch"]
-        extensions = tuple(json.loads(p["extensions"]))
+        extensions = tuple(e.lower() for e in json.loads(p["extensions"]))
 
         def matches(name):
             return name.lower().endswith(extensions)

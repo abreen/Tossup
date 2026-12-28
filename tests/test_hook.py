@@ -25,10 +25,14 @@ def test_hook(tmp_path):
         tool_use_id="id",
         cwd=str(tmp_path),
         hook_event_name="PreToolUse",
+        prompt_id="turn",
     )
     with pytest.raises(Refused):
         hook(c, e, "one")
     c.acquire("one", tmp_path, {"device": ""})
+    with pytest.raises(Refused, match="turn ID"):
+        hook(c, {k: v for k, v in e.items() if k != "prompt_id"}, "one")
+    assert not c.status()[0]["active"]
     hook(c, e, "one")
     with pytest.raises(Refused):
         hook(c, dict(e, session_id="second"), "one")
@@ -48,6 +52,7 @@ def test_client_spelling_of_server_names(tmp_path, name):
     groups = hooks("claude", dict(servers=c.servers), "home")
     assert all(re.search(groups[e][0]["matcher"], tool) for e in groups if "Tool" in e)
     e = dict(tool_name=tool, session_id="s", tool_use_id="1", cwd=str(tmp_path))
+    e["prompt_id"] = "turn"
     with pytest.raises(Refused):
         hook(c, dict(e, hook_event_name="PreToolUse"))
     c.acquire("s", tmp_path, {"device": ""})
@@ -76,7 +81,7 @@ def test_session_without_wrapper(project):
         return use(api, tool, {sent: number}, **args)
 
     def native(session, folder, event="PreToolUse"):
-        e = dict(session_id=session, tool_use_id="n", cwd=str(folder))
+        e = dict(session_id=session, tool_use_id="n", cwd=str(folder), turn_id="t")
         hook(c, dict(e, tool_name="mcp__app__new_tool", hook_event_name=event))
 
     claude, codex = "claudecode/toolUseId", "callId"
@@ -106,6 +111,7 @@ def test_calls_without_completion(tmp_path):
 
     def event(name, tool="app__edit", call="", **extra):
         e = dict(session_id="s", tool_use_id=call, cwd=str(tmp_path), **extra)
+        e["turn_id"] = "turn"
         hook(c, dict(e, tool_name="mcp__" + tool, hook_event_name=name))
 
     def active():
@@ -186,7 +192,7 @@ def test_session_end_keeps_an_open_call(tmp_path):
 
     def send(name, **extra):
         e = dict(session_id="s", cwd=str(tmp_path), hook_event_name=name, **extra)
-        hook(c, e)
+        hook(c, dict(e, prompt_id="turn"))
 
     def end():
         args = [sys.executable, "-m", "tossup.cli", "end", str(tmp_path), "s"]
