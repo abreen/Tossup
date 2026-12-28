@@ -157,6 +157,8 @@ Experimental. Workers have been tested with scripted model replies, not real tas
 
 **Resuming the factory with an enabled model can spend money.** It starts paused each time Tossup opens.
 
+Workers run the client's own command-line app with your sign-in, so their work counts against your plan. If the client uses an API key, you pay API prices. Claude Code does that whenever `ANTHROPIC_API_KEY` is set.
+
 ```json
 {
   "running": 1,

@@ -4,6 +4,10 @@ A worker is an installed client that the [factory](factory.md) runs for one
 task. It is told to stay on its branch, use [reservations](reservations.md),
 commit, release, and then submit or ask. It never merges or pushes.
 
+It runs the client's own command-line app without a window, with the operator's
+sign-in. The work counts against that plan, or is charged at API prices if the
+client uses an API key.
+
 It starts with the task's title, description, and everything the operator and
 earlier workers wrote. A project can add instructions with
 [`factory_prompt`](settings.md#factory).

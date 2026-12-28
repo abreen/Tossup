@@ -9,7 +9,7 @@
 - Rejecting a Claude or Antigravity call in a way that stops the turn looks like an interruption, so it needs [Recover](SETUP.md#when-an-app-is-stuck).
 - Closing Antigravity does not release its apps. Have the agent release them, or do it from the tray.
 - A client that crashes keeps its reservation until you release or recover it.
-- The usage limit relies on what each client reports. It is not a spending cap.
+- The usage limit relies on what each client reports. It is not a spending cap. Antigravity reports nothing, so the factory can't stop near its limit.
 - Discard lists ignored folders by name, not the files inside.
 - Backlog sections can't be reordered.
 
