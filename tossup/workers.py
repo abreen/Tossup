@@ -11,7 +11,7 @@ from pathlib import Path
 
 import psutil
 
-from .cli import SHELLS, tool_name
+from .cli import tool_name
 from .core import Refused
 from .projects import COMMON, git
 
@@ -35,9 +35,6 @@ def hooks(client, settings, home):
     names = "|".join(map(re.escape, sorted(set(servers))))
     run = [dict(type="command", command=command, timeout=60)]
     result = {k: [dict(matcher=f"^mcp__({names})__", hooks=run)] for k in events}
-    if settings.get("shell_deny"):
-        shells = f"^({'|'.join(SHELLS)})$"
-        result["PreToolUse"].append(dict(matcher=shells, hooks=run))
     # Codex allows a session end hook three seconds. The release continues without it.
     end = dict(run[0], timeout=3) if client == "codex" else run[0]
     result["SessionEnd"] = [dict(hooks=[end])]
@@ -432,21 +429,6 @@ class Factory:
             if e.get("type") == "result":
                 if e.get("is_error"):
                     raise Refused(e.get("result", "Client error"))
-                u = e.get("usage", {})
-                self.update(
-                    t,
-                    cost=t["cost"] + e.get("total_cost_usd", 0),
-                    tokens=t["tokens"]
-                    + sum(
-                        u.get(k, 0)
-                        for k in (
-                            "input_tokens",
-                            "output_tokens",
-                            "cache_read_input_tokens",
-                            "cache_creation_input_tokens",
-                        )
-                    ),
-                )
                 complete = True
         if not complete:
             raise Refused("Worker interrupted")
@@ -556,15 +538,6 @@ class Factory:
             ):
                 with self.board.c.transaction() as db:
                     self.board.log(db, t["id"], "assistant", data["item"]["text"])
-            elif method == "thread/tokenUsage/updated":
-                u = data["tokenUsage"]["total"]
-                cached = u["cachedInputTokens"]
-                cost = (
-                    (u["inputTokens"] - cached) * cfg.get("price_in", 0)
-                    + cached * cfg.get("price_cached", 0)
-                    + u["outputTokens"] * cfg.get("price_out", 0)
-                ) / 1e6
-                self.update(t, tokens=u["totalTokens"], cost=cost)
             elif method == "account/rateLimits/updated":
                 self.codex_limits(data.get("rateLimits") or {})
             elif method == "turn/completed":

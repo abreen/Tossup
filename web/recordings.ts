@@ -75,7 +75,10 @@ export function recordings(clips: Clip[], load: (id: number) => Promise<Blob>) {
     marks.replaceChildren(...(clip.marks ?? []).map(mark => {
       const cue = videoMark(mark);
       if (!cue) return el("p", mark);
-      const line = button("", "mark", () => void selectClip(clip, cue.seconds));
+      const line = button("", "mark", () => {
+        void selectClip(clip, cue.seconds);
+        viewer.scrollIntoView({ block: "nearest" });
+      });
       line.append(el("span", clock(cue.seconds)), el("span", cue.text));
       line.dataset.seconds = String(cue.seconds);
       return line;

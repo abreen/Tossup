@@ -13,7 +13,7 @@
     <svg class="logo" viewBox="5 6 22.3 21" aria-hidden="true"><path d="M5 8.5H16V27M16 8.5 25.5 18"/></svg>
     <h1 id="project"></h1>
     <nav id="tabs" aria-label="Tasks"></nav>
-    <button id="new-task" disabled><svg viewBox="0 0 24 24"><path d="M12 4.5v15M4.5 12h15"/></svg><span>New task</span></button>
+    <button id="new-task" disabled><svg viewBox="0 0 24 24"><path d="M12 4.5v15M4.5 12h15"/></svg><span data-label="New task">New task</span></button>
     <button id="toggle" aria-controls="queue" aria-expanded="false" disabled><svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h9"/></svg><span data-label="Queue">Queue</span><i></i></button>
   </header>
   <main>
@@ -27,10 +27,19 @@
       </div>
       <div id="waiting"></div>
     </section>
-    <section id="cards" class="grid" data-zone></section>
-    <article id="task" tabindex="-1" hidden></article>
+    <div id="list" data-zone>
+      <section id="cards"></section>
+      <form id="new-section" class="divider" hidden>
+        <span>
+          <input placeholder="New section" aria-label="New section" maxlength="80" autocomplete="off">
+          <button aria-label="Add section"><svg viewBox="0 0 24 24"><path d="M12 4.5v15M4.5 12h15"/></svg></button>
+        </span>
+      </form>
+    </div>
+    <article id="task" hidden></article>
   </main>
   <aside id="queue" aria-label="Queue" data-zone="scroll" inert>
+    <div id="edge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h9"/></svg><i></i></div>
     <h2>Queue</h2>
     <section id="running">
       <h3>Now</h3>

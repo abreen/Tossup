@@ -31,23 +31,6 @@ def tool_name(server):
     return re.sub(r"[^a-zA-Z0-9_-]", "_", server)
 
 
-SHELLS = ("Bash", "PowerShell", "shell", "shell_command", "exec_command")
-
-
-def guard(settings, event):
-    """Why a shell command may not go around a reservation, such as by closing an editor."""
-    given = event.get("tool_input") or {}
-    command = given.get("command") or given.get("cmd") or ""
-    if isinstance(command, list):
-        command = " ".join(command)
-    for rule in settings.get("shell_deny", []):
-        allowed = rule.get("unless")
-        if re.search(rule["pattern"], command, re.I) and not (
-            allowed and re.fullmatch(allowed, command, re.I)
-        ):
-            return rule["message"]
-
-
 def antigravity(settings, event):
     """Its hooks use their own format. It cannot hold a reservation, so shared servers stay closed."""
     try:
@@ -60,11 +43,6 @@ def antigravity(settings, event):
         shared = {tool_name(s).casefold() for s in settings["servers"]}
         if tool_name(server).casefold() in shared:
             reason = "Use a Claude or Codex session for this shared application"
-        elif name == "run_command":
-            command = args.get("CommandLine") or args.get("command")
-            if not command:
-                raise Refused("Missing command")
-            reason = guard(settings, dict(tool_input=dict(command=command)))
     except Exception as error:
         reason = f"Tossup could not check this call: {error}"
     return dict(decision="deny", reason=reason) if reason else dict(decision="allow")
@@ -277,17 +255,6 @@ def main():
             rules = json.loads((home / "settings.json").read_text("utf8"))
             print(json.dumps(antigravity(rules, event)))
             return
-        if event.get("tool_name") in SHELLS:
-            rules = json.loads((home / "settings.json").read_text("utf8"))
-            if reason := guard(rules, event):
-                from .projects import Projects
-
-                try:
-                    Projects(load(home)).find(checkout(event["cwd"]))
-                except Refused:  # User configuration also covers unrelated folders.
-                    return
-                raise Refused(reason)
-            return
         c = load(home)
         key = os.environ.get("TOSSUP_SESSION")
         if command == "desktop":
@@ -347,27 +314,9 @@ def main():
         elif command == "mcp":
             root = checkout(os.environ["TOSSUP_ROOT"]) if key else None
             server(c, key, root).run()
-        elif command == "run":
-            import subprocess
-            import uuid
-
-            from .workers import connections
-
-            key = uuid.uuid4().hex
-            client = Path(args[0]).stem.lower()
-            config = json.loads((home / "settings.json").read_text("utf8"))
-            flags = connections(config, client, home)
-            code = subprocess.call(
-                [args[0], *flags, *args[1:]],
-                env=dict(os.environ, TOSSUP_SESSION=key, TOSSUP_ROOT=str(Path.cwd())),
-            )
-            for item in c.status():
-                if item["session"] == key:
-                    c.release(key)
-            raise SystemExit(code)
         else:
             raise Refused(
-                "Commands: desktop, check, status, preview, run, projects, register, archive, restore, staged, mcp, hook"
+                "Commands: desktop, check, status, preview, projects, register, archive, restore, staged, mcp, hook"
             )
     except Exception as error:
         print(f"Tossup refused: {error}", file=sys.stderr)

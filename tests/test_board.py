@@ -203,6 +203,61 @@ def test_order_and_edit(project):
     ]
 
 
+def test_sections(project, tmp_path):
+    p, root = project
+    # A database from before sections gains them without losing its tasks.
+    b = Board(p.c)
+    kept = b.add("lab", "Kept")
+    with p.c.transaction() as db:
+        db.execute("ALTER TABLE tasks DROP COLUMN section")
+        db.execute("DROP TABLE sections")
+    b = Board(p.c)
+    (tmp_path / "other").mkdir()
+    with p.c.transaction() as db:
+        db.execute(
+            "INSERT INTO projects(name,root) VALUES('other',?)",
+            (str(tmp_path / "other"),),
+        )
+
+    def shown(project="lab"):
+        return [
+            (t["title"], t["section"])
+            for t in sorted(b.tasks(), key=lambda t: t["section"] or 0)
+            if t["project"] == project and t["stage"] == "Backlog"
+        ]
+
+    elsewhere = b.add("other", "Elsewhere")
+    one, two, three = [b.add("lab", title) for title in ("One", "Two", "Three")]
+    early, late = b.add_section("lab", " Early "), b.add_section("lab", "Late")
+    foreign = b.add_section("other", "Foreign")
+    for task, section, index in ((one, late, 0), (three, late, 0), (two, early, 0)):
+        b.change(task, "Place", project_index=index, section=section)
+    assert shown() == [("Kept", None), ("Two", early), ("Three", late), ("One", late)]
+    b.change(kept, "Place", project_index=1, section=late)
+    assert shown()[1:] == [("Three", late), ("Kept", late), ("One", late)]
+
+    # Through the queue and back, a task keeps its section.
+    b.change(kept, "Ready", project_index=0)
+    b.change(kept, "Backlog")
+    assert ("Kept", late) in shown()
+    b.change(kept, "Place", project_index=0, section=None)
+    assert shown()[0] == ("Kept", None)
+
+    for section in (foreign, 999):
+        with pytest.raises(Refused):
+            b.change(one, "Place", project_index=0, section=section)
+    for name in ("  ", "x" * 81):
+        with pytest.raises(Refused):
+            b.add_section("lab", name)
+    b.remove_section(late)
+    assert shown() == [("Kept", None), ("Two", early), ("Three", early), ("One", early)]
+    b.remove_section(early)
+    assert [title for title, _ in shown()] == ["Kept", "Two", "Three", "One"]
+    assert shown("other") == [("Elsewhere", None)]
+    with pytest.raises(Refused):
+        b.rename_section(early, "Gone")
+
+
 def test_permissions(project):
     from concurrent.futures import ThreadPoolExecutor
 

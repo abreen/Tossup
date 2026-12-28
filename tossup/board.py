@@ -42,14 +42,18 @@ BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS tasks(
  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, title TEXT, brief TEXT, model TEXT,
  stage TEXT DEFAULT 'Backlog', place REAL DEFAULT 0, tree TEXT DEFAULT '', branch TEXT DEFAULT '',
- run TEXT DEFAULT '', conversation TEXT DEFAULT '', tip TEXT DEFAULT '', report TEXT DEFAULT '',
- tokens INTEGER DEFAULT 0,cost REAL DEFAULT 0);
+ run TEXT DEFAULT '', conversation TEXT DEFAULT '', tip TEXT DEFAULT '', report TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,task INTEGER,at REAL,author TEXT,body TEXT);
 CREATE INDEX IF NOT EXISTS task_history ON history(task,id);
 CREATE TABLE IF NOT EXISTS permissions(id INTEGER PRIMARY KEY,run TEXT,task INTEGER,request TEXT,decision TEXT,reason TEXT);
+CREATE TABLE IF NOT EXISTS sections(id INTEGER PRIMARY KEY AUTOINCREMENT,project TEXT,name TEXT);
 CREATE TABLE IF NOT EXISTS usage_windows(
  provider TEXT, name TEXT, percent REAL, reset REAL, refused INTEGER, PRIMARY KEY(provider,name));
 """)
+            if not any(
+                r["name"] == "section" for r in db.execute("PRAGMA table_info(tasks)")
+            ):
+                db.execute("ALTER TABLE tasks ADD COLUMN section INTEGER")
             # Preserve outstanding limits from the original single-window schema.
             if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage'"
@@ -93,7 +97,9 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             raise Refused("Task changed or unavailable")
         return dict(r)
 
-    def add(self, project, title, brief="", model="", author="operator"):
+    def add(
+        self, project, title, brief="", model="", author="operator", queue=False
+    ):
         if not title.strip() or len(title) > 200 or len(brief) > 20000:
             raise Refused("Check title and description")
         with self.c.transaction() as db:
@@ -102,11 +108,73 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             ).fetchone():
                 raise Refused("Inactive project")
             task = db.execute(
-                "INSERT INTO tasks(project,title,brief,model,place) VALUES(?,?,?,?,?)",
-                (project, title, brief, model, time.time()),
+                "INSERT INTO tasks(project,title,brief,model,place,stage) VALUES(?,?,?,?,?,?)",
+                (
+                    project,
+                    title,
+                    brief,
+                    model,
+                    time.time(),
+                    "Ready" if queue else "Backlog",
+                ),
             ).lastrowid
             self.log(db, task, author, "Created")
+            if queue:
+                self.log(db, task, author, "Ready ")
             return task
+
+    def add_section(self, project, name):
+        with self.c.transaction() as db:
+            if not db.execute(
+                "SELECT 1 FROM projects WHERE name=? AND archived=0", (project,)
+            ).fetchone():
+                raise Refused("Inactive project")
+            return db.execute(
+                "INSERT INTO sections(project,name) VALUES(?,?)",
+                (project, self.section_name(name)),
+            ).lastrowid
+
+    def rename_section(self, section, name):
+        with self.c.transaction() as db:
+            self.section(db, section)
+            db.execute(
+                "UPDATE sections SET name=? WHERE id=?",
+                (self.section_name(name), section),
+            )
+
+    def remove_section(self, section):
+        """Remove a divider. Its tasks join the end of the section above."""
+        with self.c.transaction() as db:
+            project = self.section(db, section)["project"]
+            above = db.execute(
+                "SELECT max(id) FROM sections WHERE project=? AND id<?",
+                (project, section),
+            ).fetchone()[0]
+            ids = db.execute(
+                "SELECT id FROM tasks WHERE stage='Backlog' ORDER BY coalesce(section,0),place,id"
+            ).fetchall()
+            db.executemany(
+                "UPDATE tasks SET place=? WHERE id=?",
+                [(place, r["id"]) for place, r in enumerate(ids)],
+            )
+            db.execute(
+                "UPDATE tasks SET section=? WHERE section=?", (above, section)
+            )
+            db.execute("DELETE FROM sections WHERE id=?", (section,))
+
+    @staticmethod
+    def section_name(name):
+        name = name.strip()
+        if not name or len(name) > 80:
+            raise Refused("Check the section name")
+        return name
+
+    @staticmethod
+    def section(db, section):
+        r = db.execute("SELECT * FROM sections WHERE id=?", (section,)).fetchone()
+        if not r:
+            raise Refused("That section was removed")
+        return r
 
     def change(self, task, action, text="", **fields):
         with self.c.transaction() as db:
@@ -157,8 +225,20 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 if action != "Edit":
                     if action in ("Ready", "Backlog"):
                         stage = action
+                    sectioned = stage == "Backlog" and "section" in fields
+                    if sectioned:
+                        if (
+                            fields["section"] is not None
+                            and self.section(db, fields["section"])["project"]
+                            != r["project"]
+                        ):
+                            raise Refused("That section is in another project")
+                        db.execute(
+                            "UPDATE tasks SET section=? WHERE id=?",
+                            (fields["section"], task),
+                        )
                     order = db.execute(
-                        "SELECT id,project FROM tasks WHERE stage=? AND id!=? ORDER BY place,id",
+                        "SELECT id,project,section FROM tasks WHERE stage=? AND id!=? ORDER BY place,id",
                         (stage, task),
                     ).fetchall()
                     index = 0 if action == "Top" else fields.get("index", len(order))
@@ -166,8 +246,12 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                     if "project_index" in fields:
                         slots = [
                             i
-                            for i, (_, name) in enumerate(order)
-                            if name == r["project"]
+                            for i, other in enumerate(order)
+                            if other["project"] == r["project"]
+                            and (
+                                not sectioned
+                                or other["section"] == fields["section"]
+                            )
                         ]
                         position = max(0, fields["project_index"])
                         if slots:
@@ -176,7 +260,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                                 if position < len(slots)
                                 else slots[-1] + 1
                             )
-                    ids = [i for i, _ in order]
+                    ids = [other["id"] for other in order]
                     ids.insert(max(0, index), task)
                     db.executemany(
                         "UPDATE tasks SET place=? WHERE id=?", enumerate(ids)

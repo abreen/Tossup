@@ -16,11 +16,14 @@
 :root {
   --band: #234196; --band-text: #b9c6ea;
   --page: #e4e5e8; --drawer: #cfd1d6; --card: #fff; --stripe: #b9bcc4;
-  --ink: #1a1b1f; --body: #42444b; --mute: #686a73; --line: #cdcfd5; --outline: #868993;
-  --link: #0b57d0; --select: #dfe9fb; --on-ink: #fff; --filled: 500; --danger: #c3160c; --error: #c3160c;
-  --head: 66px; --drawer-width: 400px; --gap: 9px;
-  /* The header and task pages start where card titles do. Only phones narrow it, gradually. */
-  --margin: min(27px, 4vw);
+  --ink: #1a1b1f; --body: #42444b; --mute: #686a73; --edge: #a3a6b0;
+  --link: #0b57d0; --select: #dfe9fb; --on-ink: #fff; --filled: 500;
+  /* Dark letters on white draw thinner than light letters on black, so light mode is set heavier. */
+  --medium: 600; --heading: 640;
+  --danger: #c3160c; --error: #c3160c;
+  --head: 66px; --gone: 0px; --drawer-width: 400px; --edge-width: 72px; --gap: 9px;
+  /* The header and task pages start where card titles do, at every width. */
+  --margin: 27px;
   --slide: .3s cubic-bezier(.215, .61, .355, 1);
   background: var(--page);
   color: var(--ink);
@@ -36,8 +39,8 @@
     color-scheme: dark;
     --band: #1d3478; --band-text: #aebcec;
     --page: #131416; --drawer: #0a0a0b; --card: #212226; --stripe: #45464d;
-    --ink: #eeeef1; --body: #c6c7cc; --mute: #9a9ba3; --line: #3b3c42; --outline: #777983;
-    --link: #8ab4f8; --select: #243450; --on-ink: #17181a; --filled: 570; --danger: #d0251a; --error: #ff7b6f;
+    --ink: #eeeef1; --body: #c6c7cc; --mute: #9a9ba3; --edge: #5f616b;
+    --link: #8ab4f8; --select: #243450; --on-ink: #17181a; --filled: 570; --medium: 500; --heading: 600; --danger: #d0251a; --error: #ff7b6f;
   }
   :root.green { --band: #154a30; --band-text: #a4ccb5; }
   :root.red { --band: #7d1a1a; --band-text: #efbcb8; }
@@ -47,15 +50,17 @@
 /* The scrollbar stays on short pages too, so opening a task shifts nothing. */
 html { overflow-y: scroll; }
 /* Windows ignores font-smoothing and fringes text with color. Text on its own layer is smoothed in gray. */
-header, #needs, #cards, .body, .bar, #queue, .floating { will-change: transform; }
+header, #needs, #cards, .body, .history, .bar, #queue, .floating { will-change: transform; }
 [hidden] { display: none !important; }
 body, h1, h2, h3, p { margin: 0; }
 body { overflow-x: clip; }
 h1, h2, h3, button, .name { font-family: Manrope, "Segoe UI", sans-serif; }
 /* Only the project name is large enough for bold. */
 h1 { font-weight: 700; }
-h2, h3 { font-weight: 600; }
-button, .name { font-weight: 500; }
+h2, h3 { font-weight: var(--heading); }
+button, .name { font-weight: var(--medium); }
+/* White on color in both modes. */
+header button, .now .name { font-weight: 500; }
 h3 { font-size: 17px; margin-bottom: 6px; }
 h2, p, .name { overflow-wrap: anywhere; }
 p { white-space: pre-wrap; }
@@ -66,7 +71,8 @@ input, textarea { font: inherit; color: var(--ink); }
 button {
   height: 42px;
   padding: 0 20px;
-  border: 2px solid var(--outline);
+  /* Thin letters are drawn at about three quarters of their color's strength, so the outline is too. */
+  border: 2px solid color-mix(in srgb, currentColor 75%, transparent);
   border-radius: 4px;
   background: var(--card);
   color: var(--ink);
@@ -75,11 +81,9 @@ button {
   cursor: pointer;
 }
 button:disabled { opacity: .45; cursor: default; }
-/* Thin letters are drawn at about three quarters of their color's strength, so an outline that should match them is too. */
-button:disabled:not(.primary, .destructive), .bar > button.danger { border-color: color-mix(in srgb, currentColor 75%, transparent); }
 .saving button { pointer-events: none; }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-#task:focus { outline: none; }
+#details:focus { outline: none; }
 .primary { background: var(--ink); border-color: var(--ink); color: var(--on-ink); font-weight: var(--filled); }
 .destructive { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 560; }
 .error { color: var(--error); }
@@ -91,7 +95,7 @@ header {
   display: flex;
   align-items: center;
   height: var(--head);
-  padding: 0 var(--margin);
+  padding: 0 calc(var(--margin) + var(--gone)) 0 var(--margin);
   background: var(--band);
   color: #fff;
 }
@@ -113,19 +117,24 @@ nav button {
 [data-label] { display: inline-grid; }
 [data-label]::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 #toggle [data-label]::after { font-weight: 570; }
+#new-task [data-label] { justify-items: center; }
+#new-task [data-label]::after { font-weight: 500; }
 nav [aria-pressed=true] { color: #fff; border-color: #fff; font-weight: 600; }
-nav :focus-visible { outline-offset: -4px; }
-#toggle, #new-task { flex: none; height: 38px; margin-left: 12px; background: none; border-color: #ffffffb0; color: #fff; }
+nav :focus-visible { outline-offset: -2px; }
+#toggle, #new-task { flex: none; height: 38px; margin-left: 12px; background: none; color: #fff; }
 #toggle svg, #new-task svg { display: none; width: 22px; height: 22px; stroke-width: 2; }
 #toggle i { color: var(--band-text); }
 #toggle[aria-expanded=true], #toggle[aria-expanded=true] i { background: #fff; color: var(--band); }
 #toggle[aria-expanded=true] { font-weight: 570; }
 
-/* The page narrows as the queue slides in beside it. */
-main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--head)); transition: margin-right var(--slide); }
+/* The page narrows as the queue slides in beside it. Only that slides: opening a task changes --gone at once. */
+@property --beside { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --open { syntax: "<number>"; inherits: false; initial-value: 0; }
+main { container-type: inline-size; display: flex; flex-direction: column; min-height: calc(100dvh - var(--head)); margin-right: calc(var(--beside) + var(--open) * var(--gone)); transition: --beside var(--slide), --open var(--slide); }
 /* Under this, as main.ts knows, it covers the page instead and leaves a strip of it. */
+.peeking main { --beside: var(--edge-width); }
 @media (min-width: 1001px) {
-  .queueing main { margin-right: var(--drawer-width); }
+  .queueing main { --beside: var(--drawer-width); --open: 1; }
 }
 
 #needs { padding: 12px 0 16px; background: repeating-linear-gradient(-45deg, var(--stripe) 0 2px, transparent 2px 10px); }
@@ -168,6 +177,7 @@ main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--he
   min-width: 0;
   padding: 13px 16px 14px 18px;
   border: 0;
+  font-weight: 500;
   background: var(--card);
   text-align: left;
 }
@@ -190,6 +200,7 @@ main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--he
 .card.full { height: 94px; display: flex; flex-direction: column; }
 .card.waiting { height: 84px; padding: 10px 14px 11px; display: flex; flex-direction: column; align-items: flex-start; }
 .card:focus-visible { outline-offset: -2px; }
+.card.now:focus-visible { outline-color: #fff; }
 .waiting .name {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -202,11 +213,36 @@ main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--he
 .kind { color: var(--mute); font-size: 14px; line-height: 20px; }
 .kind.stuck { background: var(--danger); color: #fff; border-radius: 3px; padding: 0 7px; margin-left: -1px; font-weight: 560; }
 
-.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); align-content: start; }
-#cards { position: relative; flex: 1; padding: var(--gap); }
+.grid { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); align-content: start; }
+#list { display: flex; flex-direction: column; flex: 1; }
+#cards { flex: 1; padding: var(--gap); }
+/* A section's name, or the place for a new one, between two lines like the days in a task's history. */
+.divider { display: flex; flex-wrap: wrap; align-items: center; column-gap: 16px; margin: 20px 0 14px; }
+.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--edge); }
+.divider span { position: relative; max-width: 70%; }
+.divider input { field-sizing: content; width: auto; margin: 0; min-width: 40px; max-width: 100%; text-overflow: ellipsis; padding: 4px 8px; border-color: transparent; background: none; text-align: center; }
+.divider button { position: absolute; z-index: 1; top: 50%; left: calc(100% + 8px); width: 28px; height: 28px; margin-top: -14px; padding: 0; background: var(--page); display: grid; place-items: center; }
+/* Clears the line beside the button by the same gap as beside the name, without moving the name. */
+.divider button { box-shadow: 16px 0 var(--page); }
+.divider button svg { stroke-width: 2; }
+.divider .error { order: 1; flex-basis: 100%; text-align: center; font-size: 14px; }
+.divider:not(:hover, :focus-within) button, #new-section input:placeholder-shown + button { visibility: hidden; }
+.divider + .grid:empty { min-height: 40px; }
+#new-section { margin: 8px var(--gap) 20px; }
+#new-section:has(input:not(:placeholder-shown)) button { visibility: visible; }
 #cards.empty { font-size: 16px; }
-.card.done { height: 58px; }
-.done .name { display: block; }
+
+/* Done reads as a page of dates, not as cards to act on. */
+.dated { background: var(--card); }
+/* Its words start and end where those on Backlog's cards do. */
+.timeline { display: grid; gap: 26px; padding: 5px 0 19px; }
+.timeline section { display: grid; grid-template-columns: 170px minmax(0, 1fr); }
+.timeline h3 { margin: 0; padding: 7px 0 7px 18px; line-height: 25px; }
+.finished { display: grid; grid-template-columns: 70px minmax(0, 1fr) auto; gap: 16px; width: 100%; height: auto; padding: 7px 16px 7px 18px; border: 0; background: none; text-align: left; white-space: normal; }
+.finished time { font: 400 14px/25px Inter, "Segoe UI", sans-serif; color: var(--mute); white-space: nowrap; }
+.finished .name, .finished .number { line-height: 25px; }
+.finished:focus-visible { outline-offset: -2px; }
+#show-more { justify-self: center; }
 
 #queue {
   display: flex;
@@ -216,8 +252,8 @@ main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--he
   top: var(--head);
   right: 0;
   bottom: 0;
-  width: var(--drawer-width);
-  padding: 18px 20px 24px;
+  width: calc(var(--drawer-width) + var(--gone));
+  padding: 18px calc(20px + var(--gone)) 24px 20px;
   overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--drawer);
@@ -226,6 +262,14 @@ main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--he
   transition: transform var(--slide), visibility .3s;
 }
 .queueing #queue { transform: none; visibility: visible; }
+/* While a card is dragged, the queue's edge shows where to take it. */
+.peeking:not(.queueing) #queue { transform: translateX(calc(100% - var(--edge-width))); visibility: visible; overflow: hidden; }
+#queue > #edge { position: absolute; inset: 0 auto 0 0; width: var(--edge-width); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--mute); opacity: 0; transition: opacity .15s; pointer-events: none; }
+#edge svg { width: 28px; height: 28px; stroke-width: 1.5; }
+#edge i { margin: 0; font-size: 15px; }
+#queue > :not(#edge) { transition: opacity .15s; }
+.peeking:not(.queueing) #queue > :not(#edge) { opacity: 0; }
+.peeking:not(.queueing) #queue > #edge { opacity: 1; }
 #queue > * { flex: none; }
 #queue h2 { font-size: 21px; line-height: 32px; margin-bottom: 10px; }
 #queue h3 { font-size: 16px; line-height: 24px; margin-bottom: 7px; }
@@ -246,26 +290,47 @@ main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--he
 .elapsed { display: block; margin-top: 4px; font: 400 13.5px/20px Inter, "Segoe UI", sans-serif; }
 
 .movable { user-select: none; -webkit-touch-callout: none; touch-action: pan-y pinch-zoom; }
-.floating { position: fixed; z-index: 6; pointer-events: none; outline: 2px solid var(--link); }
+.floating { transition: width .15s, left .15s; position: fixed; z-index: 6; pointer-events: none; outline: 2px solid var(--link); }
 .gap, .hole { border: 2px dashed var(--link); border-radius: 4px; }
 .gap { background: var(--select); }
 .dragging-card { cursor: grabbing; user-select: none; }
 
-/* A task fills the page. Its actions stay at the bottom of the window. */
+/* A task fills the page. Its actions stay under the header, or at the bottom of a phone, near the thumb. */
 #task {
   display: flex;
   flex-direction: column;
   flex: 1;
   background: var(--card);
 }
-.body { flex: 1; padding: 22px var(--margin) 28px; }
-.body > h2 { font-size: 26px; line-height: 34px; }
+/* Its details, then its history. */
+.page { flex: 1; }
+/* Except on phones, the window stays still and the page scrolls inside it. What reached the window's scrollbar keeps its distance from the edge. */
+@media (min-width: 701px) {
+  :root:has(#task:not([hidden])) { overflow: hidden; --gone: var(--scrollbar, 0px); }
+  #task { flex: none; height: calc(100dvh - var(--head)); }
+  .page { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+}
+.body { container-type: inline-size; padding: 22px var(--margin) 28px; }
+/* The task's name and number stay in view. main.ts measures them as --top. */
+@media (min-width: 701px) {
+  .top { position: sticky; z-index: 1; top: 0; margin: 0 calc(-1 * var(--margin)) -8px; padding: 22px var(--margin) 8px; background: var(--card); }
+  /* Its own space above, or text would show there as it scrolls past. */
+  .body:has(> .top) { padding-top: 0; }
+  .page, .body { scroll-padding-top: calc(var(--top) + 8px); }
+}
+.top h2 { min-width: 0; font-size: 26px; line-height: 34px; overflow-wrap: anywhere; }
+.top .number { font-size: 16px; line-height: 34px; }
 .since { margin-top: 2px; color: var(--mute); font-size: 16px; }
 .request { margin-top: 22px; font-size: 21px; line-height: 30px; }
-.columns { display: grid; gap: 28px 56px; margin-top: 14px; font-size: 16px; line-height: 25px; color: var(--body); }
+.columns { display: grid; gap: 28px 56px; margin-top: 14px; }
+.columns, .body > section { font-size: 16px; line-height: 25px; color: var(--body); }
+.body > .quote { max-width: 86ch; }
 .columns > div { min-width: 0; }
+/* Exact words stand apart from the board's own by a faint ground. */
+blockquote { margin: 0; padding: 10px 14px; border-radius: 8px; background: color-mix(in srgb, var(--ink) 6%, var(--card)); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mine blockquote { background: color-mix(in srgb, var(--ink) 13%, var(--card)); }
 .columns > div > * + :is(section, label) { margin-top: 24px; }
-.columns h3 { color: var(--ink); }
+.columns h3, .body > section > h3 { color: var(--ink); }
 .columns.single { grid-template-columns: minmax(0, 86ch); }
 .columns.read { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); column-gap: 72px; }
 .columns.watch, .columns.ask { grid-template-columns: min(488px, 36.3%) minmax(0, 1fr); }
@@ -287,17 +352,17 @@ main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--he
 }
 .code {
   padding: 16px 18px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   border-radius: 3px;
   font: 15px/24px "Cascadia Mono", Consolas, monospace;
 }
 
 .recordings {
   position: sticky;
-  top: calc(var(--head) + 14px);
+  top: calc(var(--top) + 6px);
   display: flex;
   flex-direction: column;
-  max-height: calc(100dvh - var(--head) - 100px);
+  max-height: calc(100dvh - var(--head) - var(--top) - 80px);
 }
 .recordings > * { flex: none; }
 video {
@@ -342,58 +407,98 @@ input, textarea {
   width: 100%;
   margin-top: 6px;
   padding: 14px 16px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   border-radius: 4px;
   background: var(--card);
   font-weight: 400;
   font-size: 16px;
   line-height: 25px;
 }
+::placeholder { color: var(--mute); opacity: 1; }
 input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1px; }
-#title { padding: 10px 16px; font: 600 21px/28px Manrope, "Segoe UI", sans-serif; }
+.next-step { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 20px; }
+.next-step .error { flex-basis: 100%; margin: 0; text-align: center; }
+#title { padding: 10px 16px; font: var(--heading) 21px/28px Manrope, "Segoe UI", sans-serif; }
 #description { height: max(200px, calc(100dvh - 520px)); font-size: 16.5px; line-height: 27px; resize: vertical; }
 #reply, #denial { height: 130px; resize: vertical; }
 
-.history { display: grid; gap: 16px; margin-top: 32px; }
-.history > h3 { margin: 0; }
-.moment { display: grid; grid-template-columns: 78px minmax(0, 86ch); gap: 17px; font-size: 15.5px; line-height: 24px; }
-.moment time, .event, .day { color: var(--mute); }
-.moment time { white-space: nowrap; }
-.moment h3 { margin: 0; font-size: 15px; line-height: 24px; }
-.moment > div > * + * { margin-top: 8px; }
-.moment .file { font-size: 15.5px; line-height: 24px; }
-.day { display: flex; gap: 16px; align-items: center; font-size: 14.5px; font-weight: 500; }
-.day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+/* A conversation: the operator's words on the right, the agent's on the left, and what happened between them. */
+/* Reversed, it starts at the end and stays there. A short history still starts at the top. */
+.history { display: flex; flex-direction: column-reverse; overflow-y: auto; max-height: max(260px, 48dvh); margin: 0 var(--margin) 28px; padding: 16px 18px; font-size: 15.5px; line-height: 24px; border: 1px solid var(--edge); border-radius: 4px; }
+/* With room, they are two columns, and each scrolls by itself. */
+@container (min-width: 1101px) {
+  .page { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) auto; overflow: hidden; scrollbar-gutter: auto; }
+  .body, .history { overflow-y: auto; scrollbar-gutter: stable; }
+  .history { width: calc(440px + var(--gone)); max-height: none; margin: 0; padding: 26px var(--margin) 24px 24px; border-width: 0 0 0 1px; border-radius: 0; }
+}
+.history > div { display: grid; justify-items: start; gap: 14px; margin-bottom: auto; }
+.history:focus-visible { outline-offset: -2px; }
+.history .quote { max-width: 88%; }
+.history .quote h3 { margin-bottom: 4px; font: 400 14px/20px Inter, "Segoe UI", sans-serif; color: var(--mute); }
+.history .mine { justify-self: end; }
+.history .mine h3 { text-align: right; }
+.event, .day { color: var(--mute); }
+.event { justify-self: center; text-align: center; font-size: 14.5px; }
+.event + .event, .history .file + .file { margin-top: -8px; }
+.history .file { font-size: 15.5px; line-height: 24px; }
+.day { justify-self: stretch; display: flex; gap: 16px; align-items: center; margin-top: 6px; font-size: 14.5px; }
+.day:first-child { margin-top: 0; }
+.day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--edge); }
 
 .bar {
   position: sticky;
   z-index: 2;
   bottom: 0;
+  user-select: none;
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 75px;
-  padding: 16px var(--margin) max(16px, env(safe-area-inset-bottom));
-  border-top: 1px solid var(--line);
+  min-height: 55px;
+  padding: 10px var(--margin) max(10px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--edge);
   background: var(--card);
 }
+@media (min-width: 701px) {
+  .bar { order: -1; position: static; padding-right: calc(var(--margin) + var(--gone)); font-size: 14px; border-width: 0 0 1px; border-bottom: 1px solid var(--edge); }
+  .bar button { height: 34px; padding: 0 14px; font-size: 14px; }
+  .bar.decision { border-width: 0 0 3px; border-color: var(--ink); }
+}
 .bar button:not(.danger) { flex: none; }
-.bar:not(.decision) > :first-child:not(.danger) { margin-left: auto; }
-.bar > button.danger { margin-right: auto; color: var(--error); font-weight: 570; }
+.bar .buttons { display: flex; gap: inherit; margin-left: auto; }
+.bar > .error:not(:last-child) { margin-left: auto; }
+.bar > .error + .buttons { margin-left: 0; }
+.danger:not(.destructive) { color: var(--error); font-weight: 570; }
+.task-number { position: absolute; left: 50%; transform: translateX(-50%); color: var(--mute); white-space: nowrap; }
+.bar:has(.error) .task-number { display: none; }
+.bar b { font-weight: inherit; }
+/* Kept short here, so the task's number fits between the buttons and they stay in place. */
+@container (max-width: 760px) {
+  .bar button span { display: none; }
+  .bar b { text-transform: capitalize; }
+}
+/* Two buttons on the right reach past the middle, so it is centered in the room that is left. */
+@container (max-width: 480px) {
+  .bar:has(.buttons > :nth-child(2)) { gap: 8px; }
+  .bar:has(.buttons > :nth-child(2)) button { padding: 0 10px; }
+  .buttons:has(> :nth-child(2)) { order: 1; }
+  .buttons:has(> :nth-child(2)) ~ .task-number { position: static; transform: none; margin: 0 auto; }
+  .bar:has(.task-number) .buttons:has(> :nth-child(2)) { margin-left: 0; }
+}
 .bar .error { font-size: 14px; line-height: 21px; }
-.decision { gap: 40px; padding-block: 14px; border-top: 3px solid var(--ink); }
+.decision { gap: 40px; border-top: 3px solid var(--ink); }
 .decision > :first-child { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .decision h2 { font-size: 15px; line-height: 22px; }
 .decision .files { max-height: 30dvh; overflow-y: auto; font-size: 14px; line-height: 21px; }
-.decision .buttons { display: flex; gap: 12px; }
+.decision .buttons { gap: 12px; }
 .decision:has(textarea) .buttons { align-self: end; }
 #reason { height: 80px; margin-top: 6px; padding: 9px 14px; font-size: 14px; line-height: 21px; resize: none; }
 
 /* Digits line up from card to card. After the rules above, whose font shorthand would reset it. */
-.number, .elapsed, .since, i, time, .mark span:first-child { font-variant-numeric: tabular-nums; }
+.number, .task-number, .elapsed, .since, i, time, .mark span:first-child { font-variant-numeric: tabular-nums; }
 
 @media (hover: hover) {
   .file:hover, .mark:hover { color: var(--ink); }
+  .finished:hover { background: color-mix(in srgb, var(--ink) 6%, var(--card)); }
   nav button:hover { color: #fff; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -403,36 +508,45 @@ input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1
   :root { --drawer-width: min(400px, 84vw); }
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #waiting { grid-auto-columns: calc((100% - 2 * var(--gap)) / 3); }
+}
+/* Measured on a task's details: an open queue or the history can leave them narrow in a wide window. */
+@container (max-width: 900px) {
   .columns.watch, .columns.ask, .columns.read { grid-template-columns: minmax(0, 1fr); }
   .recordings { position: static; max-height: none; }
-  .viewer { position: sticky; z-index: 1; top: var(--head); background: var(--card); }
-  video { max-height: 38dvh; }
+  video { max-height: max(200px, calc(100dvh - var(--head) - 225px)); }
   .recordings .marks { overflow: visible; }
+}
+@container (max-width: 780px) {
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #waiting { grid-auto-columns: calc((100% - 2 * var(--gap)) / 3); }
 }
 /* Before the project name would be squeezed and pull the tabs along. */
 @media (max-width: 700px) {
   /* One row: the tabs, then icons. The browser's own tab names the project. */
   h1, .logo { display: none; }
   nav { gap: 12px; margin-left: -4px; }
-  #toggle, #new-task { display: flex; align-items: center; padding: 0 10px; margin-left: 8px; }
+  #toggle, #new-task { display: flex; align-items: center; padding: 0 8px; margin-left: 8px; }
   #toggle svg, #new-task:not(.offline) svg { display: block; }
   #new-task.offline { flex: 0 1 auto; min-width: 0; }
-  #new-task.offline span { overflow: hidden; text-overflow: ellipsis; }
+  /* Its count is out of date by then, and the word needs the room. */
+  #new-task.offline + #toggle i { display: none; }
+  #new-task.offline span { display: block; overflow: hidden; text-overflow: ellipsis; }
+  #new-task span::after { content: none; }
   #toggle span, #new-task:not(.offline) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @media (max-width: 620px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
   #waiting { grid-auto-columns: 62%; }
-  .body { padding-top: 16px; }
-  .body > h2 { font-size: 22px; line-height: 29px; }
+  .timeline section { grid-template-columns: minmax(0, 1fr); }
+  .top h2 { font-size: 22px; line-height: 29px; }
+  .top .number { line-height: 29px; }
   .request { font-size: 18px; line-height: 26px; }
   .mark, .file { min-height: 40px; align-items: center; }
-  .moment { grid-template-columns: 62px minmax(0, 1fr); gap: 10px; }
   .bar { flex-wrap: wrap; gap: 8px; }
   .bar button { padding: 0 14px; }
   .bar > .error { flex-basis: 100%; order: -1; }
+  .bar > .error + .buttons { margin-left: auto; }
   .decision > :first-child { flex-basis: 100%; }
-  .decision .buttons { margin-left: auto; }
   input, textarea, #reason { font-size: 16px; }
 }</style>
 </head>
@@ -441,7 +555,7 @@ input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1
     <svg class="logo" viewBox="5 6 22.3 21" aria-hidden="true"><path d="M5 8.5H16V27M16 8.5 25.5 18"/></svg>
     <h1 id="project"></h1>
     <nav id="tabs" aria-label="Tasks"></nav>
-    <button id="new-task" disabled><svg viewBox="0 0 24 24"><path d="M12 4.5v15M4.5 12h15"/></svg><span>New task</span></button>
+    <button id="new-task" disabled><svg viewBox="0 0 24 24"><path d="M12 4.5v15M4.5 12h15"/></svg><span data-label="New task">New task</span></button>
     <button id="toggle" aria-controls="queue" aria-expanded="false" disabled><svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h9"/></svg><span data-label="Queue">Queue</span><i></i></button>
   </header>
   <main>
@@ -455,10 +569,19 @@ input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1
       </div>
       <div id="waiting"></div>
     </section>
-    <section id="cards" class="grid" data-zone></section>
-    <article id="task" tabindex="-1" hidden></article>
+    <div id="list" data-zone>
+      <section id="cards"></section>
+      <form id="new-section" class="divider" hidden>
+        <span>
+          <input placeholder="New section" aria-label="New section" maxlength="80" autocomplete="off">
+          <button aria-label="Add section"><svg viewBox="0 0 24 24"><path d="M12 4.5v15M4.5 12h15"/></svg></button>
+        </span>
+      </form>
+    </div>
+    <article id="task" hidden></article>
   </main>
   <aside id="queue" aria-label="Queue" data-zone="scroll" inert>
+    <div id="edge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h9"/></svg><i></i></div>
     <h2>Queue</h2>
     <section id="running">
       <h3>Now</h3>
@@ -473,10 +596,12 @@ input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1
       No tasks
     </div>
   </aside>
-  <script type="module">var ge=["Backlog","Done"];function He(e){return e.find((n)=>n.author==="worker"&&n.body.startsWith("Review "))?.body.slice(7).trim()??""}function he(e){if(e.permissions.length||["Needs you","Review","Stuck"].includes(e.stage))return"Needs you";if(e.stage==="Working"||e.stage==="Merging")return"Now";return e.stage==="Ready"?"Next":e.stage}function Re(e,t){let n=(r)=>t.includes(r)?t.indexOf(r):t.length;return e.filter((r)=>he(r)==="Needs you").map((r)=>({task:r,key:r.id+":"+(r.permissions[0]?.id??r.stage+r.changed)})).sort((r,i)=>n(r.key)-n(i.key)||(r.task.changed??0)-(i.task.changed??0))}function Ne(e,t,n,r){let i={...e.find((a)=>a.id===t),stage:n},o=e.filter((a)=>a.id!==t),s=o.filter((a)=>a.stage===n)[r];return o.splice(s?o.indexOf(s):o.length,0,i),o}function qe(e){let t=2166136261;for(let n of new TextEncoder().encode(e))t=Math.imul(t^n,16777619)>>>0;return["red","green","blue"][t%3]}function V(e){if(e.stage==="Stuck"&&e.outcome?.startsWith("Stuck ")&&e.outcome.trim()!=="Stuck")return e.outcome.slice(6);if(e.stage==="Backlog"&&(!e.report?.startsWith("Backlog ")||(e.reported??0)<=(e.edited??0)))return"";return(e.report??"").replace(/^(Review|Needs you|Stuck|Backlog|Note) /,"")}function Be(e){return e.replace(/[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*/g,"").replace(/(?<![^\s"'(<])(?:[A-Za-z]:\/|\/)[^\s"'<>]*\/([^\s\/"'<>]+)/g,"$1")}function z(e){let t=e.replace(/[_/]/g," ").replace(/([a-z])([A-Z])/g,"$1 $2");return t.charAt(0).toUpperCase()+t.slice(1)}function me(e,t=""){if(e&&typeof e==="object"){let n=Object.entries(e);if(!n.length)return[t+" (empty)"];return n.flatMap(([r,i])=>me(i,[t,Array.isArray(e)?String(Number(r)+1):z(r)].filter(Boolean).join(" / ")))}return[(t?t+": ":"")+(e===""?"(empty)":String(e))]}function G(e){let t=JSON.parse(e.request),n=t.original??t,r={};for(let[c,d]of Object.entries(n)){if(["tool","method","name","id","toolCallId"].includes(c))continue;if(["input","details","args","rawInput"].includes(c)&&d&&typeof d==="object"&&!Array.isArray(d))for(let[m,w]of Object.entries(d)){if(c==="details"&&["threadId","turnId","itemId","approvalId"].includes(m))continue;r[m in r?c+"/"+m:m]=w}else r[c]=d}let i=String(n.method??"").replace(/^item\//,"").replace(/\/requestApproval$/,""),o=n.tool||n.name||z(i),s=["description","reason","title","message"].find((c)=>typeof r[c]==="string"&&r[c]),a=s?String(r[s]):o||"Permission requested";if(s)delete r[s];let p=Object.entries(r).flatMap(([c,d])=>me(d,c==="command"&&typeof d==="string"?"":z(c))),l=Object.entries(r).map(([c,d])=>o==="Bash"&&c==="timeout"&&typeof d==="number"?{label:"Time limit",text:d%60000?d/1000+" seconds":d/60000+(d===60000?" minute":" minutes")}:{label:z(c),text:me(d).join(`
-`),code:c==="command"});if(s&&o&&o!==a){if(p.unshift(o),o!=="Bash")l.unshift({label:"Tool",text:o})}return{insisted:t.appeal!=null,explanation:String(t.appeal??""),summary:a,parts:l,details:p.join(`
-`),denial:e.denial}}function Ie(e){if(e.permissions.length)return G(e.permissions[0]).insisted?"Insisting":"Permission";return e.stage==="Needs you"?"Question":e.stage}function Q(e){let t=e.stage==="Merging"?e.merging:e.started;if(!t)return"";let n=Math.floor((Date.now()/1000-t)/60);if(n<1)return"Less than a minute";return n<60?n+" min":Math.floor(n/60)+" hr "+n%60+" min"}function je(e){let t=e.getHours(),n=e.getMinutes(),r=n?":"+String(n).padStart(2,"0"):"";return(t%12||12)+r+(t<12?" am":" pm")}var Ae={Created:"You created the task",Edit:"You edited the task",Ready:"You added the task to the queue",Backlog:"You moved the task to Backlog",Place:"You reordered the task",Top:"You moved the task to the top",Merged:"You merged the task"},De={Note:"Agent note","Needs you":"Agent question",Review:"Agent report",Backlog:"Agent feedback",Stuck:"Agent explanation"};function Ye(e){let t=!1,n=!1;return e.filter((r)=>r.author!=="factory"||r.body!=="Merging").reverse().map((r)=>{let{author:i,body:o}=r,s=o==="Needs you"||o.startsWith("Needs you ")?"Needs you":o.split(" ",1)[0],a=o.slice(s.length).trim(),p="",l=o.trim();if(i==="assistant")p="Agent";if(i==="agent"&&o==="Created")l="Agent created the task";if(i==="worker"){if(p=De[s]||"Agent",De[s])l=a}if(i==="operator"){if(s==="Resume")n=!0,p=t?"Your reply":"Your instructions",l=a;else if(s==="Note")p="Your note",l=a;else if(Ae[s])l=Ae[s]+(a?" — "+a:"")}if(i==="factory"){if(t=s==="Needs you",s==="Started")l=n?"Agent resumed work":"Agent started work",n=!1;else if(s==="Review")l="Agent submitted the task for review";else if(s==="Needs you")l="Waiting for your answer";else if(s==="Backlog")l="Task returned to Backlog";else if(s==="Stuck")l=a?"Task stopped — "+a:"Task stopped"}return{entry:r,label:p,message:l}}).reverse()}function Oe(e){let t=/^(\d+(?:\.\d+)?)(?:\s+(.*))?$/.exec(e);return t?{seconds:Number(t[1]),text:t[2]??""}:null}function Pe(e){let t=Math.max(0,Math.floor(e));return`${Math.floor(t/60)}:${String(t%60).padStart(2,"0")}`}function E(e){return document.getElementById(e)}function u(e,t="",n=""){let r=document.createElement(e);return r.className=n,r.textContent=t,r}function T(e,t,n){let r=u("button",e,t);return r.type="button",r.onclick=n,r}var Z=matchMedia("(prefers-reduced-motion: reduce)");function ee(e,t){let[n,r]=t.querySelectorAll("button"),i=0,o=1,s=0,a=0,p=!1,l=()=>e.scrollWidth-e.clientWidth,c=()=>parseFloat(getComputedStyle(e).columnGap);function d(){t.hidden=l()<2,n.disabled=e.scrollLeft<2,r.disabled=e.scrollLeft>l()-2}function m(){if(!e.clientWidth||!e.firstElementChild)return;o=e.firstElementChild.getBoundingClientRect().width+c(),e.scrollLeft=i*o,s=e.scrollLeft,a=e.clientWidth,d()}function w(g){let f=getComputedStyle(e),y=e.clientWidth-parseFloat(f.paddingLeft)-parseFloat(f.paddingRight),h=Math.max(1,Math.floor((y+c()+1)/o)),x=Math.round(p?i:e.scrollLeft/o);i=Math.min(Math.max(0,x+g*h),l()/o),p=Math.abs(i*o-e.scrollLeft)>=1,e.scrollTo({left:i*o,behavior:Z.matches?"instant":"smooth"})}return new ResizeObserver(m).observe(e),e.addEventListener("scroll",()=>{if(!p&&e.clientWidth===a&&Math.abs(e.scrollLeft-s)>=1)s=e.scrollLeft,i=s/o;d()}),e.addEventListener("scrollend",()=>{if(!p)return;if(p=!1,s=e.scrollLeft,Math.abs(s-i*o)>=1)i=s/o}),n.onclick=()=>w(-1),r.onclick=()=>w(1),()=>{if(m(),e.clientWidth)i=Math.min(i,l()/o)}}var mt=5,gt=24,W=72,ht=1200,bt="transform 160ms ease";class be{lists;started;ended;press=null;drag=null;quietUntil=0;touch=!1;constructor(e,t,n){this.lists=e;this.started=t;this.ended=n;window.addEventListener("pointerdown",()=>this.quietUntil=0,!0),window.addEventListener("pointermove",(r)=>this.move(r)),window.addEventListener("pointerup",(r)=>this.up(r)),window.addEventListener("pointercancel",()=>this.cancel()),window.addEventListener("touchmove",(r)=>{if(this.touch&&this.drag&&r.cancelable)r.preventDefault()},{passive:!1}),window.addEventListener("blur",()=>this.cancel()),window.addEventListener("keydown",(r)=>{if(r.key==="Escape"&&this.drag)r.preventDefault(),r.stopPropagation(),this.cancel()},!0),window.addEventListener("click",(r)=>{if(performance.now()<this.quietUntil)r.preventDefault(),r.stopPropagation()},!0)}get active(){return this.drag!==null}attach(e,t,n,r){e.classList.add("movable"),e.addEventListener("pointerdown",(i)=>{if(i.button!==0||this.drag)return;let o={card:e,id:t,column:n,index:r,x:i.clientX,y:i.clientY,pointer:i.pointerId};if(this.press=o,this.touch=i.pointerType==="touch",this.touch)window.setTimeout(()=>{if(this.press===o&&e.isConnected)this.begin(o)},380)}),e.addEventListener("contextmenu",(i)=>{if(this.touch&&(this.press||this.drag))i.preventDefault()})}move(e){if(this.press&&!this.drag){if(e.pointerId!==this.press.pointer)return;if(Math.hypot(e.clientX-this.press.x,e.clientY-this.press.y)<mt)return;if(this.touch||!this.press.card.isConnected){this.press=null;return}this.begin(this.press)}let t=this.drag;if(!t||e.pointerId!==t.pointer)return;e.preventDefault(),t.pointerX=e.clientX,t.pointerY=e.clientY,this.follow(t)}begin(e){let t=e.card,n=t.getBoundingClientRect(),r=Math.min(...this.lists().map((d)=>d.clientWidth),n.width),i=t.parentElement,[o,s]=["gap","hole"].map((d)=>{let m=document.createElement("div");return m.className=d,m.style.height=`${n.height}px`,m});t.replaceWith(o),t.classList.add("floating"),Object.assign(t.style,{width:`${r}px`,height:`${n.height}px`,left:"0",top:"0"}),document.body.append(t),document.body.classList.add("dragging-card"),window.getSelection()?.removeAllRanges(),this.press=null;let a={...e,gap:o,hole:s,home:i,settled:!1,grabX:(e.x-n.left)*r/n.width,grabY:e.y-n.top,pointerX:e.x,pointerY:e.y,frame:0};this.drag=a,this.follow(a),this.started();let p=document.querySelector("main").getAnimations().map((d)=>d.finished);Promise.allSettled(p).then(()=>a.settled=!0);let l=performance.now(),c=(d)=>{if(this.drag!==a)return;let m=Math.min(0.05,Math.max(0,d-l)/1000);l=d,this.scroll(a,m),this.place(a),a.frame=requestAnimationFrame(c)};a.frame=requestAnimationFrame(c)}follow(e){e.card.style.transform=`translate(${e.pointerX-e.grabX}px, ${e.pointerY-e.grabY}px)`}scroll(e,t){let n=this.zones().find((a)=>a.dataset.zone==="scroll"&&We(a,e)),r=n??document.scrollingElement,i=n?n.getBoundingClientRect().top:document.querySelector("header").offsetHeight,o=e.pointerY,s=(a)=>Math.ceil(ht*t*Math.min(1,a/W));if(o<i+W)r.scrollTop-=s(i+W-o);else if(o>window.innerHeight-W)r.scrollTop+=s(o-(window.innerHeight-W))}zones(){return this.lists().map((e)=>e.closest("[data-zone]")??e)}place(e){let t=this.lists()[this.zones().findIndex((c)=>We(c,e))];if(!t)return;if(!e.settled||Math.hypot(e.pointerX-e.x,e.pointerY-e.y)<gt)return;let n=[...t.querySelectorAll(":scope > .card")],r=t.getBoundingClientRect(),i=e.pointerX-r.left-t.clientLeft+t.scrollLeft,o=e.pointerY-r.top-t.clientTop+t.scrollTop,s=[...t.children].filter((c)=>c.matches(".card, .gap, .hole")),a=s.map((c)=>({left:c.offsetLeft,top:c.offsetTop,width:c.offsetWidth,height:c.offsetHeight})),p=yt(a,i,o,s.length===n.length);if(e.gap.parentElement===t&&Xe(t,e.gap)===p)return;let l=e.gap.parentElement;vt([t,...l&&l!==t?[l]:[]],()=>{if(t===e.home)e.hole.remove();else if(!e.hole.isConnected){let d=e.home.querySelectorAll(":scope > .card")[e.index];e.home.insertBefore(e.hole,d??null)}let c=n[p];if(c)t.insertBefore(e.gap,c);else t.append(e.gap)})}up(e){if(this.press&&e.pointerId===this.press.pointer)this.press=null;let t=this.drag;if(!t||e.pointerId!==t.pointer)return;t.settled=!0,t.pointerX=e.clientX,t.pointerY=e.clientY,this.place(t);let n=t.gap.parentElement,r=n?.dataset.column,i=n&&r?{id:t.id,from:t.column,fromIndex:t.index,to:r,index:Xe(n,t.gap)}:null;this.quietUntil=performance.now()+300,this.finish(t),this.ended(i&&(i.to!==i.from||i.index!==i.fromIndex)?i:null)}cancel(){this.press=null;let e=this.drag;if(!e)return;this.finish(e),this.ended(null)}finish(e){cancelAnimationFrame(e.frame),this.drag=null,e.gap.remove(),e.hole.remove(),e.card.remove(),document.body.classList.remove("dragging-card")}}function We(e,t){if(e.dataset.zone==="scroll")return!e.inert&&t.pointerX>=e.offsetLeft&&t.pointerY>=e.offsetTop;let n=e.getBoundingClientRect();return t.pointerX>=n.left&&t.pointerX<=n.right&&t.pointerY>=n.top&&t.pointerY<=n.bottom}function yt(e,t,n,r=!1){let i=e.at(-1);if(!i)return 0;let o=r?e.length:e.length-1,s=(d,m,w)=>Math.max(m-d,d-m-w,0),a=n-i.top-i.height;if(a>0&&(r||a>i.height))return o;let p=Math.min(...e.map((d)=>s(n,d.top,d.height))),l=e.filter((d)=>s(n,d.top,d.height)===p&&d.top===e.find((m)=>s(n,m.top,m.height)===p).top);if(l.includes(i)&&t>i.left+i.width)return o;let c=l.map((d)=>s(t,d.left,d.width));return e.indexOf(l[c.indexOf(Math.min(...c))])}function Xe(e,t){let n=0;for(let r of e.children){if(r===t)return n;if(r.classList.contains("card"))n++}return n}function vt(e,t){let n=e.flatMap((o)=>[...o.querySelectorAll(":scope > .card")]),r=new Map(n.map((o)=>[o,o.getBoundingClientRect()]));if(t(),Z.matches)return;let i=[];for(let o of n){let s=r.get(o);o.style.transition="none",o.style.transform="";let a=o.getBoundingClientRect(),p=s.left-a.left,l=s.top-a.top;if(Math.abs(p)<0.5&&Math.abs(l)<0.5)continue;o.style.transform=`translate(${p}px, ${l}px)`,i.push(o)}document.body.offsetWidth;for(let o of i)o.style.transition=bt,o.style.transform=""}var te=new Map;function $e(){for(let e of te.values())URL.revokeObjectURL(e);te.clear()}function Ue(e,t){let n=e.map((f)=>f.id).join(","),r=document.querySelector(".recordings");if(r?.dataset.ids===n)return r;let i=u("div","","recordings");i.dataset.ids=n;let o=u("div","","viewer"),s=u("video"),a=u("div","","marks");s.controls=!0,s.playsInline=!0,s.preload="metadata",o.append(s);let p=(f)=>f.name.replace(/\.\w+$/,""),l=u("h3",e.length>1?"Recordings":p(e[0])),c=u("div","","clips");if(i.append(o,l),e.length>1){l.append(u("i",String(e.length))),c.append(...e.map((y)=>{let h=T(p(y),"clip",()=>void g(y));return h.title=y.name,h}));let f=document.querySelector("#needs .arrows").cloneNode(!0);l.append(f),ee(c,f),i.append(c)}i.append(a);let d,m=0;function w(){let f;for(let h of a.querySelectorAll(".mark"))if(h.classList.remove("current"),Number(h.dataset.seconds)<=s.currentTime+0.05)f=h;if(!f)return;if(f.classList.add("current"),f.offsetTop<a.scrollTop)a.scrollTop=f.offsetTop;let y=f.offsetTop+f.offsetHeight-a.clientHeight;if(y>a.scrollTop)a.scrollTop=y}s.onloadedmetadata=()=>{s.currentTime=m},s.ontimeupdate=s.onseeked=w;async function g(f,y=0){if(m=y,d===f){if(s.readyState)s.currentTime=y;return}d=f,s.pause(),s.removeAttribute("src"),s.load(),s.setAttribute("aria-label",f.name),o.replaceChildren(s),[...c.children].forEach((h,x)=>h.setAttribute("aria-pressed",String(e[x]===f))),a.replaceChildren(...(f.marks??[]).map((h)=>{let x=Oe(h);if(!x)return u("p",h);let fe=T("","mark",()=>void g(f,x.seconds));return fe.append(u("span",Pe(x.seconds)),u("span",x.text)),fe.dataset.seconds=String(x.seconds),fe})),a.scrollTop=0;try{let h=te.get(f.id);if(!h){let x=await t(f.id);if(!i.isConnected||d!==f)return;h=URL.createObjectURL(x),te.set(f.id,h)}s.src=h}catch(h){if(!i.isConnected||d!==f)return;d=void 0,o.replaceChildren(u("p",h.message,"error"))}}return g(e[0]),i}var M=E("cards"),S=E("task"),oe=E("tabs"),ie=E("needs"),Ve=E("waiting"),Fe=E("queue"),_e=E("running"),se=E("next"),_=E("toggle"),X=E("new-task"),K="tossup-board-token";if(location.hash.length>1)localStorage.setItem(K,location.hash.slice(1)),history.replaceState(null,"",location.pathname+location.search);history.scrollRestoration="manual";var U=localStorage.getItem(K),R=new URLSearchParams(location.search).get("project"),v=null,C="Backlog",b=null,j=!1,L=!1,q=!U,ne=0,F="",I="",Ge=0,Ke=[],Y=null,ye=(e)=>"tossup-draft:"+R+":"+e,H={get:(e)=>sessionStorage.getItem(ye(e)),has:(e)=>H.get(e)!==null,set:(e,t)=>sessionStorage.setItem(ye(e),t),delete:(e)=>sessionStorage.removeItem(ye(e))},Qe=new be(()=>C==="Backlog"&&!b?[se,M]:[se],Dt,Ht);function xe(e){Ce(),b=v=null,F="",P(!1),Se(),ie.hidden=S.hidden=!0,M.hidden=!1,M.className="empty",M.replaceChildren(u("p",e))}async function O(e="",t={}){if(q||!U)throw Error("Open the board from the Tossup tray.");let n=R?"/api?project="+encodeURIComponent(R):"/api",r=await fetch(n,{method:e?"POST":"GET",cache:"no-store",headers:{"x-tossup":U,"content-type":"application/json"},body:e?JSON.stringify({op:e,...t}):void 0}).catch(()=>{throw j=!1,Error("Not connected")});if(j=!0,r.status===403){if(q=!0,localStorage.getItem(K)===U)localStorage.removeItem(K);xe("Open the board again from the Tossup tray.")}if(!r.ok)throw Error(await r.json().catch(()=>"Tossup had a problem."));return e==="Preview"?r.blob():r.json()}var Ee=!1;window.addEventListener("pointerdown",(e)=>{Ee=e.button===0&&!!e.target.closest?.("button")},!0);for(let e of["pointerup","pointercancel","blur"])window.addEventListener(e,()=>{Ee=!1},!0);var Je=()=>Ee||L||Qe.active;async function Ze(){if(q||Je())return;let e=++ne,t=!j,n;try{if(!R){let{projects:o}=await O();if(e!==ne)return;if(R=o.find((s)=>!s.archived)?.name??o[0]?.name,!R)throw Error("Register a project in the Tossup tray.");history.replaceState(null,"","/?project="+encodeURIComponent(R))}n=await O()}catch(o){if(e===ne&&!q&&(j||!v))xe(o.message);return}finally{Se()}if(e!==ne||Je())return;let r=!v,i=JSON.stringify(n);if(i!==F){if(F||t)Y=null;v=n,B(),F=i}if(r)rt();if(b&&b!=="new")await ot(b.id)}function Se(){let e=!j&&!!v;_.disabled=!v,X.disabled=!j||!v||!!v.project.archived,X.classList.toggle("offline",e),X.querySelector("span").textContent=e?"Offline":"New task"}async function wt(){while(!q)await Ze().catch(console.error),await new Promise((e)=>setTimeout(e,1500))}async function J(e,t,n,r){if(L)return;r(""),L=!0,document.body.classList.add("saving");let i,o="";try{i=await O(e,t)}catch(s){o=s.message}if(L=!1,document.body.classList.remove("saving"),q)return;if(o)r(o);else n(i);await Ze()}function Tt(e){if(L)return;let t=C===e&&!!b;if(C=e,b)D();if(t)return;B(),window.scrollTo(0,0)}for(let e of ge){let t=T("","",()=>Tt(e)),n=u("span",e);n.dataset.label=e,t.append(n,u("i")),oe.append(t)}function we(e,t){e.querySelector("i").textContent=t?String(t):""}function B(){if(!v)return;let{tasks:e}=v;Se(),document.documentElement.className=qe(v.project.name),E("project").textContent=v.project.name,document.title=v.project.name+" — Tossup";let t=(s)=>e.filter((a)=>he(a)===s),n=t("Now"),r=t("Next");ge.forEach((s,a)=>{we(oe.children[a],t(s).length),oe.children[a].setAttribute("aria-pressed",String(!b&&s===C))}),we(_,n.length+r.length);let i=document.activeElement,o=i?.dataset.task&&i.parentElement;if(_e.hidden=!n.length,_e.lastElementChild.replaceChildren(...n.map(Et)),E("upcoming").classList.toggle("idle",!r.length),E("empty").hidden=!!(n.length||r.length),se.replaceChildren(...r.map((s,a)=>ze(s,a,se))),M.hidden=!!b,S.hidden=!b,kt(e),!b)M.className="grid",M.dataset.column=C,M.setAttribute("aria-label",C),M.replaceChildren(...t(C).map((s,a)=>C==="Backlog"?ze(s,a,M):St(s)));if(o)et(i.dataset.task,o)}function et(e,t=document){t.querySelector('[data-task="'+e+'"]')?.focus({preventScroll:!0})}function ce(e,t){let n=T("","card "+t,()=>Me(e));return n.dataset.task=String(e.id),n}function xt(e){let t=u("span","","line");return t.append(u("span",e.title,"name"),u("span",String(e.id),"number")),t}function ze(e,t,n){let r=ce(e,"full");r.append(xt(e));let i=Y?.task===e.id?Y.text:"",o=V(e),s=i||Be(e.stage==="Backlog"&&o||e.brief).trim();if(s)r.append(u("span",s,"excerpt"+(i?" error":o&&e.stage==="Backlog"?" feedback":"")));return Qe.attach(r,e.id,e.stage,t),r.onkeydown=(a)=>{let p=getComputedStyle(n).gridTemplateColumns.split(" ").length,l={ArrowUp:-p,ArrowDown:p,ArrowLeft:-1,ArrowRight:1}[a.key];if(!a.altKey||!l)return;if(a.preventDefault(),t+l>=0&&t+l<n.children.length)tt({id:e.id,from:e.stage,fromIndex:t,to:e.stage,index:t+l})},r}function Et(e){let t=ce(e,"now"),n=u("span","","line");n.append(u("span",e.stage,"state"),u("span",String(e.id),"number"));let r=u("span",Q(e),"elapsed");return r.dataset.elapsed=String(e.id),t.append(n,u("span",e.title,"name"),r),t}function St(e){let t=ce(e,"done");return t.append(u("span",e.title,"name")),t}function tt(e){if(!v||L)return;let t=v.tasks;Y=null,v={...v,tasks:Ne(t,e.id,e.to,e.index)},F="",B(),J(e.from===e.to?"Place":e.to,{task:e.id,project_index:e.index,expected_stage:e.from},()=>{},(n)=>{if(!n)return;Y={task:e.id,text:n},v={...v,tasks:t},B()})}var Lt=ee(Ve,ie.querySelector(".arrows"));function kt(e){let t=Re(e,Ke);Ke=t.map((n)=>n.key),ie.hidden=!!b||!t.length,we(ie,t.length),Ve.replaceChildren(...t.map(({task:n})=>{let r=ce(n,"waiting"),i=Ie(n);return r.append(u("span",i,i==="Stuck"?"kind stuck":"kind"),u("span",n.title,"name")),r})),Lt()}var de=!1,Le=0,Mt=matchMedia("(max-width: 1000px)"),Ct=matchMedia("(max-width: 620px)"),At=450;function P(e){if(clearTimeout(Le),de=!1,!e&&Fe.contains(document.activeElement))_.focus({preventScroll:!0});document.body.classList.toggle("queueing",e),_.setAttribute("aria-expanded",String(e)),Fe.inert=!e}var ke=()=>document.body.classList.contains("queueing");_.onclick=()=>{if(!L)P(!ke())};function Dt(){if(clearTimeout(Le),ke()||Ct.matches)return;P(!0),de=!0}function Ht(e){if(de)Le=window.setTimeout(()=>P(!1),e?.to==="Ready"?At:0);if(e)tt(e);else B()}var re=0,k=null,nt="",ue=()=>b==="new"?0:b?.id;function Me(e,t=!0){if(L)return;if(!b)Ge=window.scrollY;if(Ce(),Y=null,b=e,de||Mt.matches)P(!1);let n={task:ue()};if(t)if(history.state?.task!=null)history.replaceState(n,"");else history.pushState(n,"");if(B(),window.scrollTo(0,0),e==="new")ct(null,[]);else ot(e.id)}function Ce(){++re,k=null,I="",S.replaceChildren(),$e()}function D(){if(!b)return;let e=ue();if(Ce(),b=null,history.state?.task!=null)history.back();if(B(),window.scrollTo(0,Ge),e)et(e);else X.focus({preventScroll:!0});if(document.activeElement===document.body)oe.querySelector("[aria-pressed=true]")?.focus({preventScroll:!0})}function rt(){let e=history.state?.task;if(e===ue()||!v)return;if(e==null)return D();let t=e===0?"new":v.tasks.find((n)=>n.id===e);if(t)Me(t,!1)}window.addEventListener("popstate",rt);X.onclick=()=>Me("new");document.addEventListener("keydown",(e)=>{if(e.key!=="Escape"||e.isComposing||e.repeat||L)return;if(k)at();else if(ke())P(!1);else if(b)D();else return;e.preventDefault()});var ve=(e)=>e.stage==="Backlog"||e.stage==="Ready";async function ot(e){let t=v?.tasks.find((p)=>p.id===e);if(L||!b||b==="new"||b.id!==e)return;let n=H.has(e+":title")||H.has(e+":brief");if(I&&n&&ve(b)&&!(t&&ve(t)))return;if(!t)return D();let r=JSON.stringify({...t,place:0});if(I===r)return;let i=++re,o;try{o=await O("History",{task:e})}catch(p){if(i===re&&!I)S.replaceChildren(u("p",p.message,"error"));return}if(i!==re||ue()!==e)return;let s=b,a=!I;if(t.stage!==s.stage||t.tip!==s.tip||t.permissions[0]?.id!==s.permissions[0]?.id)k=null;if(b=t,I=r,ve(t))ct(t,o);else Rt(t,o);if(a&&!S.contains(document.activeElement))S.focus({preventScroll:!0})}function it(e,t){let n=document.activeElement,r=S.contains(n)&&n.id,i=r?[n.selectionStart,n.selectionEnd]:[],o=u("div","","body");if(o.append(...e),t.hidden=!!k,S.replaceChildren(o,...t.childElementCount?[t]:[],...k?[k]:[]),!r)return;let s=document.getElementById(r);if(s?.focus({preventScroll:!0}),i[0]!=null)s?.setSelectionRange?.(i[0],i[1])}function ae(e){let t=S.querySelector(".bar:not([hidden])");if(t?.querySelector(".error")?.remove(),!e)return;let n=u("p",e,"error");n.setAttribute("role","alert");let r=t?.querySelector(".question");if(r)r.after(n);else t?.querySelector("button:not(.danger)")?.before(n)}function st(...e){let t=u("div","","bar");return e.forEach((n,r)=>n.id="action-"+r),t.append(...e),t}function N(e,t,n,r={}){let{danger:i=!1,input:o="",files:s}=r,a=u("form","","bar decision"),p=u("div");if(p.append(u("h2",e,"question")),s)p.append(u("p",s.join(`
-`),"files"));let l=T("Cancel","",at),c=u("button",t,i?"destructive":"primary");l.id="no",c.id="yes";let d;if(o){d=pe("reason",o),d.setAttribute("aria-label",e);let w=()=>c.disabled=!d.value.trim();d.addEventListener("input",w),w(),p.append(d)}let m=u("div","","buttons");if(m.append(l,c),a.append(p,m),a.onsubmit=(w)=>{if(w.preventDefault(),!L)n(d?.value.trim()??"")},!k)nt=document.activeElement?.id??"";k?.remove(),k=a,S.querySelector(".bar").hidden=!0,S.append(a),(d??l).focus({preventScroll:!0})}function at(){if(L)return;k?.remove(),k=null;let e=S.querySelector(".bar");if(!e)return;e.hidden=!1,(document.getElementById(nt)??e.querySelector("button"))?.focus({preventScroll:!0})}function pe(e,t,n=""){let r=u("textarea");return r.id=e,lt(r,t,n),r}function lt(e,t,n){e.value=H.get(t)??n,e.addEventListener("input",()=>{if(e.value===n)H.delete(t);else H.set(t,e.value)})}function le(e,t){let n=u("label",e);return n.append(t),n}function ct(e,t){let n=e?.id??0,r=[n+":title",n+":brief"],i=u("input");i.id="title",i.maxLength=200,i.autocomplete="off",lt(i,r[0],e?.title??"");let o=pe("description",r[1],e?.brief);o.maxLength=20000;function s(f){let y={title:i.value.trim(),brief:o.value};J(f,e?{task:n,expected_stage:e.stage,...y}:{...y,project:R},()=>{r.forEach((h)=>H.delete(h)),C=e&&C==="Done"?"Done":"Backlog",D()},ae)}let a=e?.stage==="Ready",p=a?"Backlog":"Ready",l=T(e?"Save":"Add to Backlog",a||!e?"primary":"",()=>s(e?"Edit":"Add")),c=T("",a?"":"primary",()=>s(p)),d=()=>{let f=r.some((y)=>H.has(y));l.disabled=!f||!i.value.trim(),c.disabled=!i.value.trim(),c.textContent=a?f?"Save and move to Backlog":"Move to Backlog":f?"Save and add to queue":"Add to queue"};i.addEventListener("input",d),o.addEventListener("input",d),i.onkeydown=(f)=>{if(f.key==="Enter"&&!f.isComposing)f.preventDefault()},d();let m=[];if(e?.tree&&!a)m.push(T("Discard…","danger",()=>dt(e)));if(e&&!e.tree)m.push(T("Delete…","danger",()=>N("Delete this task?","Delete task",()=>void J("Delete",{task:n,expected_stage:e.stage},D,ae),{danger:!0})));if(!e)m.push(l);else m.push(...a?[c,l]:[l,c]);let w=[le("Title",i),le("Description",o)],g=e?V(e):"";if(g&&e.stage==="Backlog")w.unshift(A("Agent feedback",g));if(t.length)w.push(pt(t));if(it(w,st(...m)),!e)i.focus({preventScroll:!0})}function dt(e){function t(n){J("Discard",{task:e.id,confirmed:n,expected_stage:e.stage},(r)=>{if(r)N("Delete these files too?","Delete files",()=>t(r),{danger:!0,files:r});else D()},ae)}N("Discard this task and delete its worktree folder?","Discard task",()=>t(),{danger:!0})}function A(e,t){let n=u("section");return n.append(u("h3",e),u("p",t)),n}function ut(e,t){let n=T(t,"file",()=>{n.nextElementSibling?.matches(".error")&&n.nextElementSibling.remove(),O("Open",{id:e}).catch((r)=>n.after(u("p",r.message,"error")))});return n}function pt(e){let t=u("section","","history");t.append(u("h3","History"));let n=new Date,r=n.toDateString(),i=-1,o;for(let{entry:s,label:a,message:p}of Ye(e)){let l=new Date(s.at*1000);if(r!==l.toDateString()){r=l.toDateString();let c=l.toLocaleDateString("en-US",{month:"short",day:"numeric",year:l.getFullYear()===n.getFullYear()?void 0:"numeric"});t.append(u("div",c,"day"))}if(!o||i!==Math.floor(s.at/60)){i=Math.floor(s.at/60);let c=u("div","","moment"),d=u("time",je(l));d.dateTime=l.toISOString(),o=u("div"),c.append(d,o),t.append(c)}if(s.author==="attachment")o.append(ut(s.id,JSON.parse(s.body).name));else if(s.permission){let c=G(s.permission);if(o.append(u("p","You "+p.toLowerCase()+" — "+c.summary,"event")),c.details)o.append(u("p",c.details));if(c.explanation)o.append(A("Agent explanation",c.explanation));if(c.denial)o.append(A("Your reason",c.denial))}else if(a)o.append(A(a,p));else o.append(u("p",p,"event"))}return t}function Te(e,t,n){if(!t.length&&!n.length)return[];let r=u("div","","columns "+(t.length&&n.length?e:"single"));for(let i of[t,n]){if(!i.length)continue;let o=u("div");o.append(...i),r.append(o)}return[r]}function Rt(e,t){let{id:n,stage:r}=e,i=e.permissions[0],o=[u("h2",e.title)],s=[],a=[],p=(g,f,y=D,h="")=>void J(g,f,()=>{H.delete(h),y()},ae),l=(g)=>(f)=>p("Resume",{task:n,text:f,expected_stage:r},D,g);if(e.run)a.push(T(i?"Stop agent…":"Stop…","danger",()=>N("Stop this agent?","Stop agent",()=>p("Stop",{task:n}),{danger:!0})));else if(r==="Review"||r==="Stuck"||r==="Done"&&e.tree)a.push(T("Discard…","danger",()=>dt(e)));if(i)o.push(...Nt(e,i,a,p));else if(r==="Needs you"||r==="Stuck"){let g=r==="Needs you",f=n+":reply",y=pe("reply",f),h=T(g?"Reply":"Send back","primary",()=>l(f)(y.value.trim())),x=()=>h.disabled=!y.value.trim();y.addEventListener("input",x),x(),s.push(A(g?"Question":"Stuck",V(e)),le(g?"Your answer":"Instructions",y)),a.push(h)}else if(r==="Working"||r==="Merging"){let g=u("p",ft(e),"since");g.dataset.since=String(n),o.push(g)}else if(r==="Review"){let g=n+":return";a.push(T("Send back…","",()=>N("Send back with instructions","Send back",l(g),{input:g})),T("Merge…","primary",()=>N("Merge this task?","Merge",()=>p("Merge",{task:n,expected_tip:e.tip}))))}let c=r==="Review"||r==="Done"?He(t):"";if(c)s.push(A("Report",c));let d=[],m=[];if(e.brief&&!i)d.push(A("Description",e.brief));let w=u("section");for(let g of[...t].reverse()){if(g.author!=="attachment")continue;let f=JSON.parse(g.body);if(/\.(mp4|mov|webm)$/i.test(f.name))m.push({...f,id:g.id});w.append(ut(g.id,f.name))}if(w.childElementCount)w.prepend(u("h3","Attachments")),d.push(w);if(o.push(...m.length?Te("watch",[...s,...d],[Ue(m,(g)=>O("Preview",{id:g}))]):Te("read",s,d)),t.length)o.push(pt(t));it(o,st(...a))}function Nt(e,t,n,r){let i=G(t),o="deny:"+t.id,s=(l,c="")=>r("Answer",{i:t.id,decision:l,reason:c},()=>{if(e.permissions.length===1)D()},o),a=[];if(i.insisted){if(i.denial)a.push(A("You denied this",i.denial));a.push(A("The agent’s explanation",i.explanation)),n.push(T("Deny for good…","",()=>N("Deny for good","Deny for good",(l)=>s("deny",l),{danger:!0,input:o})))}else{let l=pe("denial",o);a.push(le("Reason for denial",l));let c=T("Deny","",()=>s("deny",l.value.trim())),d=()=>c.disabled=!l.value.trim();l.addEventListener("input",d),d(),n.push(c)}n.push(T("Allow","primary",()=>s("allow")));let p=i.parts.map((l)=>{let c=A(l.label,l.text);if(l.code)c.lastElementChild.className="code";return c});return[u("p",i.summary,"request"),...Te("ask",a,p)]}function ft(e){let t=Q(e);return t?e.stage+" for "+t.toLowerCase():e.stage}if(q)xe("Open a project from the Tossup tray.");else wt();window.addEventListener("hashchange",()=>{if(location.hash.length>1)location.reload()});window.addEventListener("storage",(e)=>{if(e.key===K&&e.newValue&&e.newValue!==U)location.reload()});setInterval(()=>{for(let e of document.querySelectorAll("[data-elapsed], [data-since]")){let t=v?.tasks.find((n)=>String(n.id)===(e.dataset.elapsed??e.dataset.since));if(t)e.textContent=e.dataset.since?ft(t):Q(t)}},30000);
+  <script type="module">var Ee=["Backlog","Done"];function Fe(e){return e.find((n)=>n.author==="worker"&&n.body.startsWith("Review "))?.body.slice(7).trim()??""}function te(e){if(e.permissions.length||["Needs you","Review","Stuck"].includes(e.stage))return"Needs you";if(e.stage==="Working"||e.stage==="Merging")return"Now";return e.stage==="Ready"?"Next":e.stage}function $e(e,t){let n=(i)=>t.includes(i)?t.indexOf(i):t.length;return e.filter((i)=>te(i)==="Needs you").map((i)=>({task:i,key:i.id+":"+(i.permissions[0]?.id??i.stage+i.changed)})).sort((i,o)=>n(i.key)-n(o.key)||(i.task.changed??0)-(o.task.changed??0))}function Ue(e){let t=e.sections??[],n=e.tasks.filter((o)=>te(o)==="Backlog"),i=new Set(t.map((o)=>o.id));return[null,...t].map((o)=>({section:o,tasks:n.filter((r)=>(i.has(r.section)?r.section:null)===(o?.id??null))}))}var At=(e)=>e.toLocaleDateString("en-US",{month:"long"}),Xe=(e,t=!1)=>e.toLocaleDateString("en-US",{month:"short",day:"numeric",year:t?"numeric":void 0});function _e(e,t){let n=(i)=>new Date(i.getFullYear(),i.getMonth(),i.getDate()).getTime();return Math.round((n(t)-n(e))/86400000)}function ze(e,t=new Date){let n=[],i=(o)=>o.finished??o.changed??0;for(let o of[...e].sort((r,s)=>i(s)-i(r))){let r=new Date(i(o)*1000),s=_e(r,t),a=r.getFullYear(),c=(t.getFullYear()-a)*12+t.getMonth()-r.getMonth(),l=(u)=>a===t.getFullYear()||u<6,p=s<1?"Today":s===1?"Yesterday":s<7?r.toLocaleDateString("en-US",{weekday:"long"}):c===0?"Earlier this month":l(c)?At(r):l(c-(11-r.getMonth()))?"Earlier in "+a:String(a);if(n.at(-1)?.label!==p)n.push({label:p,tasks:[]});n.at(-1).tasks.push({task:o,when:s<7?Qe(r):Xe(r)})}return n}function Ke(e,t,n,i,o){let r=e.find((l)=>l.id===t),s={...r,stage:n,section:o===void 0?r.section:o},a=e.filter((l)=>l.id!==t),c=a.filter((l)=>l.stage===n&&(o===void 0||(l.section??null)===o))[i];return a.splice(c?a.indexOf(c):a.length,0,s),a}function Ve(e){let t=2166136261;for(let n of new TextEncoder().encode(e))t=Math.imul(t^n,16777619)>>>0;return["red","green","blue"][t%3]}function ne(e){if(e.stage==="Stuck"&&e.outcome?.startsWith("Stuck ")&&e.outcome.trim()!=="Stuck")return e.outcome.slice(6);if(e.stage==="Backlog"&&(!e.report?.startsWith("Backlog ")||(e.reported??0)<=(e.edited??0)))return"";return(e.report??"").replace(/^(Review|Needs you|Stuck|Backlog|Note) /,"")}function Ge(e){return e.replace(/[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*/g,"").replace(/(?<![^\s"'(<])(?:[A-Za-z]:\/|\/)[^\s"'<>]*\/([^\s\/"'<>]+)/g,"$1")}function ee(e){let t=e.replace(/[_/]/g," ").replace(/([a-z])([A-Z])/g,"$1 $2");return t.charAt(0).toUpperCase()+t.slice(1)}function xe(e,t=""){if(e&&typeof e==="object"){let n=Object.entries(e);if(!n.length)return[t+" (empty)"];return n.flatMap(([i,o])=>xe(o,[t,Array.isArray(e)?String(Number(i)+1):ee(i)].filter(Boolean).join(" / ")))}return[(t?t+": ":"")+(e===""?"(empty)":String(e))]}function oe(e){let t=JSON.parse(e.request),n=t.original??t,i={};for(let[p,u]of Object.entries(n)){if(["tool","method","name","id","toolCallId"].includes(p))continue;if(["input","details","args","rawInput"].includes(p)&&u&&typeof u==="object"&&!Array.isArray(u))for(let[g,h]of Object.entries(u)){if(p==="details"&&["threadId","turnId","itemId","approvalId"].includes(g))continue;i[g in i?p+"/"+g:g]=h}else i[p]=u}let o=String(n.method??"").replace(/^item\//,"").replace(/\/requestApproval$/,""),r=n.tool||n.name||ee(o),s=["description","reason","title","message"].find((p)=>typeof i[p]==="string"&&i[p]),a=s?String(i[s]):r||"Permission requested";if(s)delete i[s];let c=Object.entries(i).flatMap(([p,u])=>xe(u,p==="command"&&typeof u==="string"?"":ee(p))),l=Object.entries(i).map(([p,u])=>r==="Bash"&&p==="timeout"&&typeof u==="number"?{label:"Time limit",text:u%60000?u/1000+" seconds":u/60000+(u===60000?" minute":" minutes")}:{label:ee(p),text:xe(u).join(`
+`),code:p==="command"});if(s&&r&&r!==a){if(c.unshift(r),r!=="Bash")l.unshift({label:"Tool",text:r})}return{insisted:t.appeal!=null,explanation:String(t.appeal??""),summary:a,parts:l,details:c.join(`
+`),denial:e.denial}}function Je(e){if(e.permissions.length)return oe(e.permissions[0]).insisted?"Insisting":"Permission";return e.stage==="Needs you"?"Question":e.stage}function ie(e){let t=e.stage==="Merging"?e.merging:e.started;if(!t)return"";let n=Math.floor((Date.now()/1000-t)/60);if(n<1)return"Less than a minute";return n<60?n+" min":Math.floor(n/60)+" hr "+n%60+" min"}function Qe(e){let t=e.getHours(),n=e.getMinutes(),i=n?":"+String(n).padStart(2,"0"):"";return(t%12||12)+i+(t<12?" am":" pm")}function Ze(e,t,n=new Date){if(t!==void 0&&e-t<=3600)return"";let i=new Date(e*1000),o=_e(i,n);return(o<1?"Today":o===1?"Yesterday":Xe(i,i.getFullYear()!==n.getFullYear()))+", "+Qe(i)}var Oe={Created:"You created the task",Edit:"You edited the task",Ready:"You added the task to the queue",Backlog:"You moved the task to Backlog",Place:"You reordered the task",Top:"You moved the task to the top",Merged:"You merged the task"},We={Note:"Agent note","Needs you":"Agent question",Review:"Agent report",Backlog:"Agent feedback",Stuck:"Agent explanation"};function et(e){let t=!1,n=!1;return e.filter((i)=>i.author!=="factory"||i.body!=="Merging").reverse().map((i)=>{let{author:o,body:r}=i,s=r==="Needs you"||r.startsWith("Needs you ")?"Needs you":r.split(" ",1)[0],a=r.slice(s.length).trim(),c="",l=r.trim();if(o==="assistant")c="Agent";if(o==="agent"&&r==="Created")l="Agent created the task";if(o==="worker"){if(c=We[s]||"Agent",We[s])l=a}if(o==="operator"){if(s==="Resume")n=!0,c=t?"Your reply":"Your instructions",l=a;else if(s==="Note")c="Your note",l=a;else if(Oe[s])l=Oe[s]+(a?" — "+a:"")}if(o==="factory"){if(t=s==="Needs you",s==="Started")l=n?"Agent resumed work":"Agent started work",n=!1;else if(s==="Review")l="Agent submitted the task for review";else if(s==="Needs you")l="Waiting for your answer";else if(s==="Backlog")l="Task returned to Backlog";else if(s==="Stuck")l=a?"Task stopped — "+a:"Task stopped"}if(!c&&l===r.trim()&&(l.includes(`
+`)||l.length>100))c=o==="operator"?"You":"Agent";return{entry:i,label:c,message:l,mine:o==="operator"}})}function tt(e){let t=/^(\d+(?:\.\d+)?)(?:\s+(.*))?$/.exec(e);return t?{seconds:Number(t[1]),text:t[2]??""}:null}function nt(e){let t=Math.max(0,Math.floor(e));return`${Math.floor(t/60)}:${String(t%60).padStart(2,"0")}`}function E(e){return document.getElementById(e)}function d(e,t="",n=""){let i=document.createElement(e);return i.className=n,i.textContent=t,i}function T(e,t,n){let i=d("button",e,t);return i.type="button",i.onclick=n,i}var re=matchMedia("(prefers-reduced-motion: reduce)");function se(e,t){let[n,i]=t.querySelectorAll("button"),o=0,r=1,s=0,a=0,c=!1,l=()=>e.scrollWidth-e.clientWidth,p=()=>parseFloat(getComputedStyle(e).columnGap);function u(){t.hidden=l()<2,n.disabled=e.scrollLeft<2,i.disabled=e.scrollLeft>l()-2}function g(){if(!e.clientWidth||!e.firstElementChild)return;r=e.firstElementChild.getBoundingClientRect().width+p(),e.scrollLeft=o*r,s=e.scrollLeft,a=e.clientWidth,u()}function h(x){let f=getComputedStyle(e),b=e.clientWidth-parseFloat(f.paddingLeft)-parseFloat(f.paddingRight),m=Math.max(1,Math.floor((b+p()+1)/r)),w=Math.round(c?o:e.scrollLeft/r);o=Math.min(Math.max(0,w+x*m),l()/r),c=Math.abs(o*r-e.scrollLeft)>=1,e.scrollTo({left:o*r,behavior:re.matches?"instant":"smooth"})}return new ResizeObserver(g).observe(e),e.addEventListener("scroll",()=>{if(!c&&e.clientWidth===a&&Math.abs(e.scrollLeft-s)>=1)s=e.scrollLeft,o=s/r;u()}),e.addEventListener("scrollend",()=>{if(!c)return;if(c=!1,s=e.scrollLeft,Math.abs(s-o*r)>=1)o=s/r}),n.onclick=()=>h(-1),i.onclick=()=>h(1),()=>{if(g(),e.clientWidth)o=Math.min(o,l()/r)}}var Dt=5,Ct=24,z=72,Ht=1200,qt="transform 160ms ease";class Se{lists;started;carried;ended;press=null;drag=null;quietUntil=0;touch=!1;constructor(e,t,n,i){this.lists=e;this.started=t;this.carried=n;this.ended=i;window.addEventListener("pointerdown",()=>this.quietUntil=0,!0),window.addEventListener("pointermove",(o)=>this.move(o)),window.addEventListener("pointerup",(o)=>this.up(o)),window.addEventListener("pointercancel",()=>this.cancel()),window.addEventListener("touchmove",(o)=>{if(this.touch&&this.drag&&o.cancelable)o.preventDefault()},{passive:!1}),window.addEventListener("blur",()=>this.cancel()),window.addEventListener("keydown",(o)=>{if(o.key==="Escape"&&this.drag)o.preventDefault(),o.stopPropagation(),this.cancel()},!0),window.addEventListener("click",(o)=>{if(performance.now()<this.quietUntil)o.preventDefault(),o.stopPropagation()},!0)}get active(){return this.drag!==null}attach(e,t,n,i){e.classList.add("movable"),e.addEventListener("pointerdown",(o)=>{if(o.button!==0||this.drag)return;let r={card:e,id:t,column:n,index:i,x:o.clientX,y:o.clientY,pointer:o.pointerId};if(this.press=r,this.touch=o.pointerType==="touch",this.touch)window.setTimeout(()=>{if(this.press===r&&e.isConnected)this.begin(r)},380)}),e.addEventListener("contextmenu",(o)=>{if(this.touch&&(this.press||this.drag))o.preventDefault()})}move(e){if(this.press&&!this.drag){if(e.pointerId!==this.press.pointer)return;if(Math.hypot(e.clientX-this.press.x,e.clientY-this.press.y)<Dt)return;if(this.touch||!this.press.card.isConnected){this.press=null;return}this.begin(this.press)}let t=this.drag;if(!t||e.pointerId!==t.pointer)return;e.preventDefault(),t.pointerX=e.clientX,t.pointerY=e.clientY,this.follow(t),this.carried(t.pointerX)}begin(e){let t=e.card,n=t.getBoundingClientRect(),i=t.parentElement,[o,r]=["gap","hole"].map((l)=>{let p=document.createElement("div");return p.className=l,p.style.height=`${n.height}px`,p});t.replaceWith(o),t.classList.add("floating"),Object.assign(t.style,{height:`${n.height}px`,top:`${n.top-e.y}px`}),document.body.append(t),document.body.classList.add("dragging-card"),window.getSelection()?.removeAllRanges(),this.press=null;let s={...e,gap:o,hole:r,home:i,settled:!1,width:n.width,grab:(e.x-n.left)/n.width,pointerX:e.x,pointerY:e.y,frame:0};this.drag=s,this.fit(s,n.width),this.follow(s),this.started(),this.settle();let a=performance.now(),c=(l)=>{if(this.drag!==s)return;let p=Math.min(0.05,Math.max(0,l-a)/1000);a=l,this.scroll(s,p),this.place(s),s.frame=requestAnimationFrame(c)};s.frame=requestAnimationFrame(c)}settle(){let e=this.drag;if(!e)return;e.settled=!1;let t=document.querySelector("main").getAnimations().map((n)=>n.finished);Promise.allSettled(t).then(()=>e.settled=!0)}follow(e){e.card.style.transform=`translate(${e.pointerX}px, ${e.pointerY}px)`}fit(e,t){let n=Math.min(e.width,t);e.card.style.width=`${n}px`,e.card.style.left=`${-e.grab*n}px`}scroll(e,t){let n=this.zones().find((a)=>a.dataset.zone==="scroll"&&ot(a,e)),i=n??document.scrollingElement,o=n?n.getBoundingClientRect().top:document.querySelector("header").offsetHeight,r=e.pointerY,s=(a)=>Math.ceil(Ht*t*Math.min(1,a/z));if(r<o+z)i.scrollTop-=s(o+z-r);else if(r>window.innerHeight-z)i.scrollTop+=s(r-(window.innerHeight-z))}zones(){return this.lists().map((e)=>e.closest("[data-zone]")??e)}target(e){let t=this.zones(),n=t.find((o)=>ot(o,e)),i=this.lists().filter((o,r)=>t[r]===n);return i.filter((o)=>o.getBoundingClientRect().top<=e.pointerY).at(-1)??i[0]}place(e){let t=this.target(e);if(!t)return;if(this.fit(e,t.dataset.section===void 0?t.clientWidth:e.width),!e.settled||Math.hypot(e.pointerX-e.x,e.pointerY-e.y)<Ct)return;let n=[...t.querySelectorAll(":scope > .card")],i=t.getBoundingClientRect(),o=e.pointerX-i.left-t.clientLeft+t.scrollLeft,r=e.pointerY-i.top-t.clientTop+t.scrollTop,s=[...t.children].filter((l)=>l.matches(".card, .gap, .hole")),a=s.map((l)=>({left:l.offsetLeft,top:l.offsetTop,width:l.offsetWidth,height:l.offsetHeight})),c=Rt(a,o,r,s.length===n.length);if(e.gap.parentElement===t&&it(t,e.gap)===c)return;Bt(this.lists(),()=>{if(t===e.home)e.hole.remove();else if(!e.hole.isConnected){let p=e.home.querySelectorAll(":scope > .card")[e.index];e.home.insertBefore(e.hole,p??null)}let l=n[c];if(l)t.insertBefore(e.gap,l);else t.append(e.gap)})}up(e){if(this.press&&e.pointerId===this.press.pointer)this.press=null;let t=this.drag;if(!t||e.pointerId!==t.pointer)return;t.settled=!0,t.pointerX=e.clientX,t.pointerY=e.clientY,this.place(t);let n=t.gap.parentElement,i=n?.dataset.column,o=n===t.home,r=n?.dataset.section,s=n&&i?{id:t.id,from:t.column,to:i,index:it(n,t.gap),section:r===void 0?void 0:Number(r)||null}:null;this.quietUntil=performance.now()+300,this.finish(t),this.ended(s&&(!o||s.index!==t.index)?s:null)}cancel(){this.press=null;let e=this.drag;if(!e)return;this.finish(e),this.ended(null)}finish(e){cancelAnimationFrame(e.frame),this.drag=null,e.gap.remove(),e.hole.remove(),e.card.remove(),document.body.classList.remove("dragging-card")}}function ot(e,t){if(e.dataset.zone==="scroll")return!e.inert&&t.pointerX>=e.offsetLeft&&t.pointerY>=e.offsetTop;let n=e.getBoundingClientRect();return t.pointerX>=n.left&&t.pointerX<=n.right&&t.pointerY>=n.top&&t.pointerY<=n.bottom}function Rt(e,t,n,i=!1){let o=e.at(-1);if(!o)return 0;let r=i?e.length:e.length-1,s=(u,g,h)=>Math.max(g-u,u-g-h,0),a=n-o.top-o.height;if(a>0&&(i||a>o.height))return r;let c=Math.min(...e.map((u)=>s(n,u.top,u.height))),l=e.filter((u)=>s(n,u.top,u.height)===c&&u.top===e.find((g)=>s(n,g.top,g.height)===c).top);if(l.includes(o)&&t>o.left+o.width)return r;let p=l.map((u)=>s(t,u.left,u.width));return e.indexOf(l[p.indexOf(Math.min(...p))])}function it(e,t){let n=0;for(let i of e.children){if(i===t)return n;if(i.classList.contains("card"))n++}return n}function Bt(e,t){let n=[...e.flatMap((r)=>[...r.querySelectorAll(":scope > .card")]),...document.querySelectorAll(".divider")],i=new Map(n.map((r)=>[r,r.getBoundingClientRect()]));if(t(),re.matches)return;let o=[];for(let r of n){let s=i.get(r);r.style.transition="none",r.style.transform="";let a=r.getBoundingClientRect(),c=s.left-a.left,l=s.top-a.top;if(Math.abs(c)<0.5&&Math.abs(l)<0.5)continue;r.style.transform=`translate(${c}px, ${l}px)`,o.push(r)}document.body.offsetWidth;for(let r of o)r.style.transition=qt,r.style.transform=""}var ae=new Map;function rt(){for(let e of ae.values())URL.revokeObjectURL(e);ae.clear()}function st(e,t){let n=e.map((f)=>f.id).join(","),i=document.querySelector(".recordings");if(i?.dataset.ids===n)return i;let o=d("div","","recordings");o.dataset.ids=n;let r=d("div","","viewer"),s=d("video"),a=d("div","","marks");s.controls=!0,s.playsInline=!0,s.preload="metadata",r.append(s);let c=(f)=>f.name.replace(/\.\w+$/,""),l=d("h3",e.length>1?"Recordings":c(e[0])),p=d("div","","clips");if(o.append(r,l),e.length>1){l.append(d("i",String(e.length))),p.append(...e.map((b)=>{let m=T(c(b),"clip",()=>void x(b));return m.title=b.name,m}));let f=document.querySelector("#needs .arrows").cloneNode(!0);l.append(f),se(p,f),o.append(p)}o.append(a);let u,g=0;function h(){let f;for(let m of a.querySelectorAll(".mark"))if(m.classList.remove("current"),Number(m.dataset.seconds)<=s.currentTime+0.05)f=m;if(!f)return;if(f.classList.add("current"),f.offsetTop<a.scrollTop)a.scrollTop=f.offsetTop;let b=f.offsetTop+f.offsetHeight-a.clientHeight;if(b>a.scrollTop)a.scrollTop=b}s.onloadedmetadata=()=>{s.currentTime=g},s.ontimeupdate=s.onseeked=h;async function x(f,b=0){if(g=b,u===f){if(s.readyState)s.currentTime=b;return}u=f,s.pause(),s.removeAttribute("src"),s.load(),s.setAttribute("aria-label",f.name),r.replaceChildren(s),[...p.children].forEach((m,w)=>m.setAttribute("aria-pressed",String(e[w]===f))),a.replaceChildren(...(f.marks??[]).map((m)=>{let w=tt(m);if(!w)return d("p",m);let A=T("","mark",()=>{x(f,w.seconds),r.scrollIntoView({block:"nearest"})});return A.append(d("span",nt(w.seconds)),d("span",w.text)),A.dataset.seconds=String(w.seconds),A})),a.scrollTop=0;try{let m=ae.get(f.id);if(!m){let w=await t(f.id);if(!o.isConnected||u!==f)return;m=URL.createObjectURL(w),ae.set(f.id,m)}s.src=m}catch(m){if(!o.isConnected||u!==f)return;u=void 0,r.replaceChildren(d("p",m.message,"error"))}}return x(e[0]),o}var pe=E("list"),q=E("cards"),W=E("new-section"),S=E("task"),fe=E("tabs"),me=E("needs"),pt=E("waiting"),j=E("queue"),at=E("running"),P=E("next"),Q=E("toggle"),K=E("new-task"),G="tossup-board-token";if(location.hash.length>1)localStorage.setItem(G,location.hash.slice(1)),history.replaceState(null,"",location.pathname+location.search);history.scrollRestoration="manual";var V=localStorage.getItem(G),R=new URLSearchParams(location.search).get("project"),y=null,L="Backlog",v=null,F=!1,k=!1,I=!V,le=0,O="",Y="",ft=0,mt=40,ce=mt,lt=[],C=null,ke=(e)=>"tossup-draft:"+R+":"+e,B={get:(e)=>sessionStorage.getItem(ke(e)),has:(e)=>B.get(e)!==null,set:(e,t)=>sessionStorage.setItem(ke(e),t),delete:(e)=>sessionStorage.removeItem(ke(e))},gt=()=>L==="Backlog"&&!v?[...q.querySelectorAll(".grid")]:[],Ce=new Se(()=>[P,...gt()],Vt,Gt,Jt);function He(e){Ie(),v=y=null,O="",_(!1),Re(),me.hidden=S.hidden=!0,pe.hidden=!1,pe.classList.remove("dated"),W.hidden=!0,q.className="empty",q.replaceChildren(d("p",e))}async function U(e="",t={}){if(I||!V)throw Error("Open the board from the Tossup tray.");let n=R?"/api?project="+encodeURIComponent(R):"/api",i=await fetch(n,{method:e?"POST":"GET",cache:"no-store",headers:{"x-tossup":V,"content-type":"application/json"},body:e?JSON.stringify({op:e,...t}):void 0}).catch(()=>{throw F=!1,Error("Not connected")});if(F=!0,i.status===403){if(I=!0,localStorage.getItem(G)===V)localStorage.removeItem(G);He("Open the board again from the Tossup tray.")}if(!i.ok)throw Error(await i.json().catch(()=>"Tossup had a problem."));return e==="Preview"?i.blob():i.json()}var qe=!1;window.addEventListener("pointerdown",(e)=>{qe=e.button===0&&!!e.target.closest?.("button")},!0);for(let e of["pointerup","pointercancel","blur"])window.addEventListener(e,()=>{qe=!1},!0);var Nt=()=>{let e=document.activeElement;return e instanceof HTMLInputElement&&!!e.closest("#cards .divider")&&e.value!==e.defaultValue},ct=()=>qe||k||Ce.active||Nt();async function ht(){if(I||ct())return;let e=++le,t=!F,n;try{if(!R){let{projects:r}=await U();if(e!==le)return;if(R=r.find((s)=>!s.archived)?.name??r[0]?.name,!R)throw Error("Register a project in the Tossup tray.");history.replaceState(null,"","/?project="+encodeURIComponent(R))}n=await U()}catch(r){if(e===le&&!I&&(F||!y))He(r.message);return}finally{Re()}if(e!==le||ct())return;let i=!y,o=JSON.stringify(n)+new Date().toDateString();if(o!==O){if(O||t)C=null;y=n,N(),O=o}if(i)wt();if(v&&v!=="new")await Tt(v.id)}function Re(){let e=!F&&!!y;Q.disabled=!y,K.disabled=!F||!y||!!y.project.archived,K.classList.toggle("offline",e),K.querySelector("span").textContent=e?"Offline":"New task"}async function It(){while(!I)await ht().catch(console.error),await new Promise((e)=>setTimeout(e,1500))}async function X(e,t,n,i){if(k)return;i(""),k=!0,document.body.classList.add("saving");let o,r="";try{o=await U(e,t)}catch(s){r=s.message}if(k=!1,document.body.classList.remove("saving"),I)return;if(r)i(r);else n(o);await ht()}function Yt(e){if(k)return;let t=L===e&&!!v;if(L=e,v)H();if(t)return;N(),window.scrollTo(0,0)}for(let e of Ee){let t=T("","",()=>Yt(e)),n=d("span",e);n.dataset.label=e,t.append(n,d("i")),fe.append(t)}function de(e,t){e.querySelector("i").textContent=t?String(t):""}function N(){if(!y)return;let{tasks:e}=y;Re(),document.documentElement.className=Ve(y.project.name),E("project").textContent=y.project.name,document.title=y.project.name+" — Tossup";let t=(a)=>e.filter((c)=>te(c)===a),n=t("Now"),i=t("Next");Ee.forEach((a,c)=>{de(fe.children[c],t(a).length),fe.children[c].setAttribute("aria-pressed",String(!v&&a===L))}),de(Q,n.length+i.length),de(E("edge"),n.length+i.length);let o=document.activeElement,r=o?.dataset.task&&o.closest("#cards, #waiting, #running, #next"),s=o?.closest("#cards .divider")?.dataset.section;if(at.hidden=!n.length,at.lastElementChild.replaceChildren(...n.map(Pt)),E("upcoming").classList.toggle("idle",!i.length),E("empty").hidden=!!(n.length||i.length),P.replaceChildren(...i.map((a,c)=>dt(a,c,P))),pe.hidden=!!v,W.hidden=L!=="Backlog"||!y.sections,pe.classList.toggle("dated",L==="Done"),S.hidden=!v,$t(e),!v)if(q.className="",q.setAttribute("aria-label",L),L==="Backlog")q.replaceChildren(...Ue(y).flatMap(({section:a,tasks:c})=>{let l=d("div","","grid");return l.dataset.column="Backlog",l.dataset.section=String(a?.id??""),l.append(...c.map((p,u)=>dt(p,u,l))),a?[Wt(a),l]:[l]}));else q.replaceChildren(Ot(t(L)));if(r)bt(o.dataset.task,r);if(s)q.querySelector(`.divider[data-section="${s}"] input`)?.focus({preventScroll:!0})}function bt(e,t=document){t.querySelector('[data-task="'+e+'"]')?.focus({preventScroll:!0})}function Be(e,t){let n=T("","card "+t,()=>ve(e));return n.dataset.task=String(e.id),n}function jt(e){let t=d("span","","line");return t.append(d("span",e.title,"name"),d("span",String(e.id),"number")),t}function dt(e,t,n){let i=Be(e,"full");i.append(jt(e));let o=C?.key==="task "+e.id?C.text:"",r=ne(e),s=o||Ge(e.stage==="Backlog"&&r||e.brief).trim();if(s)i.append(d("span",s,"excerpt"+(o?" error":r&&e.stage==="Backlog"?" feedback":"")));return Ce.attach(i,e.id,e.stage,t),i.onkeydown=(a)=>{let c=getComputedStyle(n).gridTemplateColumns.split(" ").length,l={ArrowUp:-c,ArrowDown:c,ArrowLeft:-1,ArrowRight:1}[a.key];if(!a.altKey||!l)return;a.preventDefault();let p=n===P?[P]:gt(),u=t+l>=0&&t+l<n.children.length,g=u?n:p[p.indexOf(n)+Math.sign(l)];if(!g)return;yt({id:e.id,from:e.stage,to:e.stage,section:g===P?void 0:Number(g.dataset.section)||null,index:u?t+l:l<0?g.children.length:0})},i}function Pt(e){let t=Be(e,"now"),n=d("span","","line");n.append(d("span",e.stage,"state"),d("span",String(e.id),"number"));let i=d("span",ie(e),"elapsed");return i.dataset.elapsed=String(e.id),t.append(n,d("span",e.title,"name"),i),t}function Ot(e){let t=d("div","","timeline"),n=ce;for(let i of ze(e)){if(n<=0)break;let o=d("section"),r=d("div");for(let{task:s,when:a}of i.tasks.slice(0,n)){let c=T("","finished",()=>ve(s));c.dataset.task=String(s.id),c.append(d("time",a),d("span",s.title,"name"),d("span",String(s.id),"number")),r.append(c)}n-=i.tasks.length,o.append(d("h3",i.label),r),t.append(o)}if(e.length>ce){let i=T("Show more","",()=>{let o=ce;ce+=mt,N(),q.querySelectorAll(".finished")[o]?.focus({preventScroll:!0})});i.id="show-more",t.append(i)}return t}function yt(e){if(!y||k)return;let t=y.tasks;C=null,y={...y,tasks:Ke(t,e.id,e.to,e.index,e.section)},O="",N(),X(e.from===e.to?"Place":e.to,{task:e.id,project_index:e.index,section:e.section,expected_stage:e.from},()=>{},(n)=>{if(!n)return;C={key:"task "+e.id,text:n},y={...y,tasks:t},N()})}function Me(e,t,n,i=()=>{}){C=null,X(t,n,()=>{i(),O=""},(o)=>{if(W.querySelector(".error")?.remove(),!o)return;if(e==="new"){W.append(d("p",o,"error"));return}C={key:e,text:o},N()})}function Wt({id:e,name:t}){let n=d("form","","divider"),i=d("span"),o=d("input"),r="section "+e;n.dataset.section=String(e),o.defaultValue=t,o.maxLength=80,o.autocomplete="off",o.setAttribute("aria-label","Section name");let s=T("","",()=>Me(r,"RemoveSection",{section:e}));if(s.innerHTML='<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>',s.setAttribute("aria-label","Remove section "+t),s.onpointerdown=(a)=>a.preventDefault(),i.append(o,s),n.append(i),C?.key===r)n.append(d("p",C.text,"error"));return n.onsubmit=(a)=>{a.preventDefault(),o.blur()},o.onkeydown=(a)=>{if(a.key!=="Escape")return;a.stopPropagation(),o.value=t,o.blur()},o.onblur=()=>{let a=o.value.trim();if(!o.isConnected)return;if(a&&a!==t)Me(r,"RenameSection",{section:e,name:a});else o.value=t},n}{let e=W.querySelector("input");W.onsubmit=(t)=>{t.preventDefault();let n=e.value.trim();if(n)Me("new","AddSection",{project:R,name:n},()=>{if(e.value.trim()===n)e.value=""})},e.onkeydown=(t)=>{if(t.key!=="Escape")return;t.stopPropagation(),e.value="",e.blur()}}var Ft=se(pt,me.querySelector(".arrows"));function $t(e){let t=$e(e,lt);lt=t.map((n)=>n.key),me.hidden=!!v||!t.length,de(me,t.length),pt.replaceChildren(...t.map(({task:n})=>{let i=Be(n,"waiting"),o=Je(n);return i.append(d("span",o,o==="Stuck"?"kind stuck":"kind"),d("span",n.title,"name")),i})),Ft()}var Z=!1,Ne=0,Ut=matchMedia("(max-width: 1000px)"),Xt=matchMedia("(max-width: 620px)"),_t=72,zt=40,Kt=450;function _(e){if(clearTimeout(Ne),Z=!1,document.body.classList.remove("peeking"),!e&&j.contains(document.activeElement))Q.focus({preventScroll:!0});Ae(e)}function Ae(e){document.body.classList.toggle("queueing",e),Q.setAttribute("aria-expanded",String(e)),j.inert=!e}var J=()=>document.body.classList.contains("queueing");Q.onclick=()=>{if(!k)_(!J())};function Vt(){if(clearTimeout(Ne),J()||Xt.matches)return;document.body.classList.add("peeking"),Z=!0}function Gt(e){if(!Z)return;let t=j.offsetLeft+j.offsetWidth;if(!J()&&e>=t-_t)Ae(!0);else if(J()&&e<j.offsetLeft-zt)Ae(!1),Ce.settle()}function Jt(e){if(Z)Ne=window.setTimeout(()=>_(!1),e?.to==="Ready"?Kt:0);if(e)yt(e);else N()}var ue=0,M=null,vt="",ye=()=>v==="new"?0:v?.id;function ve(e,t=!0){if(k)return;if(!v){ft=window.scrollY;let i=document.documentElement;i.style.setProperty("--scrollbar",window.innerWidth-i.clientWidth+"px")}if(Ie(),C=null,v=e,Z||Ut.matches)_(!1);let n={task:ye()};if(t)if(history.state?.task!=null)history.replaceState(n,"");else history.pushState(n,"");if(N(),window.scrollTo(0,0),e==="new")St(null,[]);else Tt(e.id)}function Ie(){++ue,M=null,Y="",S.replaceChildren(),rt()}function H(){if(!v)return;let e=ye();if(Ie(),v=null,history.state?.task!=null)history.back();if(N(),window.scrollTo(0,ft),e)bt(e);else K.focus({preventScroll:!0});if(document.activeElement===document.body)fe.querySelector("[aria-pressed=true]")?.focus({preventScroll:!0})}function wt(){let e=history.state?.task;if(e===ye()||!y)return;if(e==null)return H();let t=e===0?"new":y.tasks.find((n)=>n.id===e);if(t)ve(t,!1)}window.addEventListener("popstate",wt);K.onclick=()=>ve("new");document.addEventListener("keydown",(e)=>{if(e.key!=="Escape"||e.isComposing||e.repeat||k)return;if(M)xt();else if(J())_(!1);else if(v)H();else return;e.preventDefault()});var Le=(e)=>e.stage==="Backlog"||e.stage==="Ready";async function Tt(e){let t=y?.tasks.find((c)=>c.id===e);if(k||!v||v==="new"||v.id!==e)return;let n=B.has(e+":title")||B.has(e+":brief");if(Y&&n&&Le(v)&&!(t&&Le(t)))return;if(!t)return H();let i=JSON.stringify({...t,place:0});if(Y===i)return;let o=++ue,r;try{r=await U("History",{task:e})}catch(c){if(o===ue&&!Y)Ye([d("p",c.message,"error")],je());return}if(o!==ue||ye()!==e)return;let s=v,a=!Y;if(t.stage!==s.stage||t.tip!==s.tip||t.permissions[0]?.id!==s.permissions[0]?.id)M=null;if(v=t,Y=i,Le(t))St(t,r);else en(t,r);if(a&&!S.contains(document.activeElement))document.getElementById("details")?.focus({preventScroll:!0})}var ut=new ResizeObserver(([e])=>{S.style.setProperty("--top",e.target.offsetHeight+"px")});function Ye(e,t,n=[]){let i=document.activeElement,o=S.contains(i)&&i.id,r=o?[i.selectionStart,i.selectionEnd]:[],s=d("div","","body");s.id="details",s.tabIndex=-1,s.append(...e);let a=d("div","","page");a.append(s,...n.length?[Zt(n)]:[]),t.hidden=!!M;let c=document.getElementById("log"),l=c?.scrollTop??0,p=c?.scrollHeight??0,u=[".page",".body"].map((f)=>S.querySelector(f)?.scrollTop??0);S.replaceChildren(a,...t.childElementCount?[t]:[],...M?[M]:[]);let g=document.getElementById("log");if(g&&l<-2)g.scrollTop=l-(g.scrollHeight-p);let h=s.querySelector(".top");if(ut.disconnect(),h)ut.observe(h);if(S.style.setProperty("--top",(h?.clientHeight??0)+"px"),[a.scrollTop,s.scrollTop]=u,!o)return;let x=document.getElementById(o);if(x?.focus({preventScroll:!0}),r[0]!=null)x?.setSelectionRange?.(r[0],r[1])}function ge(e,t=S.querySelector(".bar:not([hidden])")){if(S.querySelectorAll(".bar .error, .next-step .error").forEach((r)=>r.remove()),!e||!t)return;let n=d("p",e,"error");n.setAttribute("role","alert");let i=t.querySelector(".question"),o=t.querySelector(":scope > :not(.danger)");if(i)i.after(n);else t.insertBefore(n,o)}function je(...e){let t=d("div","","bar");e.forEach((i,o)=>i.id="action-"+o);let n=e.filter((i)=>!i.classList.contains("danger"));if(t.append(...e.filter((i)=>i.classList.contains("danger"))),n.length){let i=d("div","","buttons");i.append(...n),t.append(i)}return t}function he(e,t,n,i={}){let{danger:o=!1,input:r="",files:s}=i,a=d("form","","bar decision"),c=d("div");if(c.append(d("h2",e,"question")),s)c.append(d("p",s.join(`
+`),"files"));let l=T("Cancel","",xt),p=d("button",t,o?"destructive":"primary");l.id="no",p.id="yes";let u;if(r){u=we("reason",r),u.setAttribute("aria-label",e);let h=()=>p.disabled=!u.value.trim();u.addEventListener("input",h),h(),c.append(u)}let g=d("div","","buttons");if(g.append(l,p),a.append(c,g),a.onsubmit=(h)=>{if(h.preventDefault(),!k)n(u?.value.trim()??"")},!M)vt=document.activeElement?.id??"";M?.remove(),M=a,S.querySelector(".bar").hidden=!0,S.append(a),(u??l).focus({preventScroll:!0})}function Pe(e,t,n,i){let o=T(e,"danger",()=>{}),r=()=>{o.classList.remove("destructive"),o.textContent=e};return o.onclick=(s)=>{if(s.detail>1)return;if(o.classList.contains("destructive"))return r(),i();o.classList.add("destructive"),o.replaceChildren(t,d("span"," "+n),"?"),o.focus()},o.onblur=r,o.onkeydown=(s)=>{if(s.key==="Enter"&&s.repeat)s.preventDefault();if(s.key!=="Escape"||!o.classList.contains("destructive"))return;s.stopPropagation(),r()},o}function xt(){if(k)return;M?.remove(),M=null;let e=S.querySelector(".bar");if(!e)return;e.hidden=!1,(document.getElementById(vt)??e.querySelector("button"))?.focus({preventScroll:!0})}function we(e,t,n=""){let i=d("textarea");return i.id=e,Et(i,t,n),i}function Et(e,t,n){e.value=B.get(t)??n,e.addEventListener("input",()=>{if(e.value===n)B.delete(t);else B.set(t,e.value)})}function be(e,t){let n=d("label",e);return n.append(t),n}function St(e,t){let n=e?.id??0,i=[n+":title",n+":brief"],o=d("input");o.id="title",o.maxLength=200,o.autocomplete="off",Et(o,i[0],e?.title??"");let r=we("description",i[1],e?.brief);r.maxLength=20000;function s(m){let w={title:o.value.trim(),brief:r.value},A=!1;X(e?m:"Add",e?{task:n,expected_stage:e.stage,...w}:{...w,project:R,...m==="Ready"&&{queue:!0}},()=>{if(i.forEach((Te)=>B.delete(Te)),L=e&&L==="Done"?"Done":"Backlog",H(),A=!e&&m==="Ready",A)_(!0)},(Te)=>ge(Te,m==="Edit"||a?void 0:c)).then(()=>{if(A)[...j.querySelectorAll("#next .card")].at(-1)?.scrollIntoView({block:"nearest"})})}let a=e?.stage==="Ready",c=d("div","","next-step"),l=a?"Backlog":"Ready",p=T(e?"Save":"Add to Backlog",a?"primary":"",()=>s(e?"Edit":"Add")),u=T("",a?"":"primary",()=>s(l)),g=()=>{let m=i.some((w)=>B.has(w));if(p.disabled=!m||!o.value.trim(),u.disabled=!o.value.trim(),!a)u.textContent=e&&m?"Save and add to queue":"Add to queue";else u.replaceChildren(m?d("span","Save and "):"",d("b",m?"move":"Move"),d("span"," to Backlog"))};o.addEventListener("input",g),r.addEventListener("input",g),o.onkeydown=(m)=>{if(m.key==="Enter"&&!m.isComposing)m.preventDefault()},g();let h=[];if(e?.tree&&!a)h.push(kt(e));if(e&&!e.tree)h.push(Pe("Delete…","Delete","task "+n,()=>void X("Delete",{task:n,expected_stage:e.stage},H,ge)));if(e)h.push(...a?[u,p]:[p]);let x=[be("Title",o),be("Description",r)];if(!a){if(u.id="next-step",!e)c.append(p);c.append(u),x.push(c)}let f=e?ne(e):"";if(f&&e.stage==="Backlog")x.unshift(D("Agent feedback",f));let b=je(...h);if(e)b.append(d("span","Task "+e.id,"task-number"));if(Ye(x,b,t),!e)o.focus({preventScroll:!0})}function kt(e){function t(n){X("Discard",{task:e.id,confirmed:n,expected_stage:e.stage},(i)=>{if(i)he("Delete these files too?","Delete files",()=>t(i),{danger:!0,files:i});else H()},ge)}return Pe("Discard…","Discard","task "+e.id,()=>t())}function Qt(e,t){let n=d("section");return n.append(d("h3",e),d("p",t)),n}function D(e,t,n=!1){let i=d("section","",n?"quote mine":"quote");return i.append(d("h3",e),d("blockquote",t)),i}function Lt(e,t){let n=T(t,"file",()=>{n.nextElementSibling?.matches(".error")&&n.nextElementSibling.remove(),U("Open",{id:e}).catch((i)=>n.after(d("p",i.message,"error")))});return n}function Zt(e){let t=d("section","","history"),n=d("div");t.id="log",t.tabIndex=0,t.setAttribute("role","log"),t.setAttribute("aria-label","History"),t.append(n);let i;for(let{entry:o,label:r,message:s,mine:a}of et(e)){let c=Ze(o.at,i);if(i=o.at,c)n.append(d("time",c,"day"));if(o.author==="attachment")n.append(Lt(o.id,JSON.parse(o.body).name));else if(o.permission){let l=oe(o.permission);if(n.append(D("Permission request",[l.summary,l.details].filter(Boolean).join(`
+`))),l.explanation)n.append(D("Agent explanation",l.explanation));if(n.append(d("p","You "+s.toLowerCase()+" this","event")),l.denial)n.append(D("Your reason",l.denial,!0))}else n.append(r?D(r,s,a):d("p",s,"event"))}return t}function De(e,t,n){if(!t.length&&!n.length)return[];let i=d("div","","columns "+(t.length&&n.length?e:"single"));for(let o of[t,n]){if(!o.length)continue;let r=d("div");r.append(...o),i.append(r)}return[i]}function en(e,t){let{id:n,stage:i}=e,o=e.permissions[0],r=d("div","","line top");r.append(d("h2",e.title),d("span",String(n),"number"));let s=[r],a=[],c=[],l=(f,b,m=H,w="")=>void X(f,b,()=>{B.delete(w),m()},ge),p=(f)=>(b)=>l("Resume",{task:n,text:b,expected_stage:i},H,f);if(e.run)c.push(Pe("Stop…","Stop","agent",()=>l("Stop",{task:n})));else if(i==="Review"||i==="Stuck"||i==="Done"&&e.tree)c.push(kt(e));if(o)s.push(...tn(e,o,c,l));else if(i==="Needs you"||i==="Stuck"){let f=i==="Needs you",b=n+":reply",m=we("reply",b),w=T(f?"Reply":"Send back","primary",()=>p(b)(m.value.trim())),A=()=>w.disabled=!m.value.trim();m.addEventListener("input",A),A(),a.push(D(f?"Question":"Stuck",ne(e)),be(f?"Your answer":"Instructions",m)),c.push(w)}else if(i==="Working"||i==="Merging"){let f=d("p",Mt(e),"since");f.dataset.since=String(n),s.push(f)}else if(i==="Review"){let f=n+":return";c.push(T("Send back…","",()=>he("Send back with instructions","Send back",p(f),{input:f})),T("Merge…","primary",()=>he("Merge this task?","Merge",()=>l("Merge",{task:n,expected_tip:e.tip}))))}let u=i==="Review"||i==="Done"?Fe(t):"";if(u)a.push(D("Report",u));let g=[],h=[];if(e.brief&&!o)g.push(D("Description",e.brief,e.creator!=="agent"));let x=d("section");for(let f of[...t].reverse()){if(f.author!=="attachment")continue;let b=JSON.parse(f.body);if(/\.(mp4|mov|webm)$/i.test(b.name))h.push({...b,id:f.id});x.append(Lt(f.id,b.name))}if(x.childElementCount)x.prepend(d("h3","Attachments")),g.push(x);s.push(...h.length?De("watch",[...a,...g],[st(h,(f)=>U("Preview",{id:f}))]):De("read",a,g)),Ye(s,je(...c),t)}function tn(e,t,n,i){let o=oe(t),r="deny:"+t.id,s=(l,p="")=>i("Answer",{i:t.id,decision:l,reason:p},()=>{if(e.permissions.length===1)H()},r),a=[];if(o.insisted){if(o.denial)a.push(D("You denied this",o.denial,!0));a.push(D("The agent’s explanation",o.explanation)),n.push(T("Deny for good…","",()=>he("Deny for good","Deny for good",(l)=>s("deny",l),{danger:!0,input:r})))}else{let l=we("denial",r);a.push(be("Reason for denial",l));let p=T("Deny","",()=>s("deny",l.value.trim())),u=()=>p.disabled=!l.value.trim();l.addEventListener("input",u),u(),n.push(p)}n.push(T("Allow","primary",()=>s("allow")));let c=o.parts.map((l)=>{let p=Qt(l.label,l.text);if(l.code)p.lastElementChild.className="code";return p});return[d("p",o.summary,"request"),...De("ask",a,c)]}function Mt(e){let t=ie(e);return t?e.stage+" for "+t.toLowerCase():e.stage}if(I)He("Open a project from the Tossup tray.");else It();window.addEventListener("hashchange",()=>{if(location.hash.length>1)location.reload()});window.addEventListener("storage",(e)=>{if(e.key===G&&e.newValue&&e.newValue!==V)location.reload()});setInterval(()=>{for(let e of document.querySelectorAll("[data-elapsed], [data-since]")){let t=y?.tasks.find((n)=>String(n.id)===(e.dataset.elapsed??e.dataset.since));if(t)e.textContent=e.dataset.since?Mt(t):ie(t)}},30000);
 </script>
 </body>
 </html>

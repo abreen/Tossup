@@ -4,6 +4,7 @@ export const tabs = ["Backlog", "Done"] as const;
 export type Tab = typeof tabs[number];
 export type Permission = { id: number; request: string; denial: string };
 export type Task = {
+  section?: number | null;
   id: number;
   title: string;
   brief: string;
@@ -17,10 +18,14 @@ export type Task = {
   reported?: number;
   edited?: number;
   changed?: number;
+  finished?: number;
+  creator?: string;
   outcome?: string;
   report?: string;
 };
-export type Board = { project: { name: string; archived: number }; tasks: Task[] };
+export type Section = { id: number; name: string };
+// A Tossup started before sections existed sends none.
+export type Board = { project: { name: string; archived: number }; sections?: Section[]; tasks: Task[] };
 export type Entry = { id: number; author: string; body: string; at: number; permission?: Permission };
 export type Attachment = { name: string; marks?: string[] };
 
@@ -44,11 +49,51 @@ export function waitingOrder(tasks: Task[], shown: string[]) {
     .sort((a, b) => place(a.key) - place(b.key) || (a.task.changed ?? 0) - (b.task.changed ?? 0));
 }
 
+/** Backlog as it is shown: the tasks under no divider, then each divider with its own. */
+export function sectioned(board: Board): { section: Section | null; tasks: Task[] }[] {
+  const sections = board.sections ?? [], backlog = board.tasks.filter(task => placeOf(task) === "Backlog");
+  const known = new Set(sections.map(section => section.id));
+  return [null, ...sections].map(section => ({
+    section, tasks: backlog.filter(task => (known.has(task.section!) ? task.section : null) === (section?.id ?? null)),
+  }));
+}
+
+const monthName = (date: Date) => date.toLocaleDateString("en-US", { month: "long" });
+const shortDate = (date: Date, year = false) =>
+  date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: year ? "numeric" : undefined });
+
+function daysAgo(date: Date, now: Date) {
+  const midnight = (day: Date) => new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
+  // Rounded, because a day on which the clocks change is not 24 hours.
+  return Math.round((midnight(now) - midnight(date)) / 86400000);
+}
+
+/** Finished tasks, latest first, in spans that widen with age: days for a week, then months, then years. */
+export function finishedGroups(tasks: Task[], now = new Date()) {
+  const groups: { label: string; tasks: { task: Task; when: string }[] }[] = [];
+  const finished = (task: Task) => task.finished ?? task.changed ?? 0;
+  for (const task of [...tasks].sort((a, b) => finished(b) - finished(a))) {
+    const date = new Date(finished(task) * 1000), days = daysAgo(date, now), year = date.getFullYear();
+    const months = (now.getFullYear() - year) * 12 + now.getMonth() - date.getMonth();
+    // Early in a year, the months just before it still go by name.
+    const named = (month: number) => year === now.getFullYear() || month < 6;
+    const label = days < 1 ? "Today" : days === 1 ? "Yesterday"
+      : days < 7 ? date.toLocaleDateString("en-US", { weekday: "long" })
+      : months === 0 ? "Earlier this month"
+      : named(months) ? monthName(date)
+      : named(months - (11 - date.getMonth())) ? "Earlier in " + year : String(year);
+    if (groups.at(-1)?.label !== label) groups.push({ label, tasks: [] });
+    groups.at(-1)!.tasks.push({ task, when: days < 7 ? historyTime(date) : shortDate(date) });
+  }
+  return groups;
+}
+
 /** The board as the server will have it after a drop, shown while the request runs. */
-export function moved(tasks: Task[], id: number, stage: Task["stage"], index: number): Task[] {
-  const task = { ...tasks.find(t => t.id === id)!, stage };
+export function moved(tasks: Task[], id: number, stage: Task["stage"], index: number, section?: number | null): Task[] {
+  const old = tasks.find(t => t.id === id)!;
+  const task = { ...old, stage, section: section === undefined ? old.section : section };
   const rest = tasks.filter(t => t.id !== id);
-  const next = rest.filter(t => t.stage === stage)[index];
+  const next = rest.filter(t => t.stage === stage && (section === undefined || (t.section ?? null) === section))[index];
   rest.splice(next ? rest.indexOf(next) : rest.length, 0, task);
   return rest;
 }
@@ -152,6 +197,14 @@ export function historyTime(date: Date) {
   return (hours % 12 || 12) + suffix + (hours < 12 ? " am" : " pm");
 }
 
+/** When work picked up again, for an entry that follows more than an hour of quiet. */
+export function wokeAt(at: number, before: number | undefined, now = new Date()): string {
+  if (before !== undefined && at - before <= 3600) return "";
+  const date = new Date(at * 1000), days = daysAgo(date, now);
+  const day = days < 1 ? "Today" : days === 1 ? "Yesterday" : shortDate(date, date.getFullYear() !== now.getFullYear());
+  return day + ", " + historyTime(date);
+}
+
 const operatorEvents: Record<string, string> = {
   Created: "You created the task", Edit: "You edited the task",
   Ready: "You added the task to the queue", Backlog: "You moved the task to Backlog",
@@ -164,8 +217,8 @@ const workerWriting: Record<string, string> = {
   Backlog: "Agent feedback", Stuck: "Agent explanation",
 };
 
-// The API returns newest first. Keep that order for display, but read forward
-// to distinguish an answer to a question from instructions after a review.
+// The API returns newest first. Read forward, as a conversation, which also
+// distinguishes an answer to a question from instructions after a review.
 export function historyItems(rows: Entry[]) {
   let question = false, resuming = false;
   // The start of a merge only times it. The merge itself is the event.
@@ -202,8 +255,10 @@ export function historyItems(rows: Entry[]) {
       else if (kind === "Backlog") message = "Task returned to Backlog";
       else if (kind === "Stuck") message = text ? "Task stopped — " + text : "Task stopped";
     }
-    return { entry, label, message };
-  }).reverse();
+    // Older histories hold whole reports without saying so. They are someone's words, not an event.
+    if (!label && message === body.trim() && (message.includes("\n") || message.length > 100)) label = author === "operator" ? "You" : "Agent";
+    return { entry, label, message, mine: author === "operator" };
+  });
 }
 
 export function videoMark(mark: string) {

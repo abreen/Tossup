@@ -1,11 +1,11 @@
-import { type Attachment, type Board, type Entry, type Permission, type Tab, type Task, tabs, placeOf, waitingOrder,
-  waitingKind, moved, projectColor, report, submittedReport, elapsed, cardText, explain, historyItems, historyTime } from "./board";
+import { type Attachment, type Board, type Entry, type Permission, type Section, type Tab, type Task, tabs, placeOf, sectioned, waitingOrder,
+  waitingKind, moved, projectColor, report, submittedReport, elapsed, cardText, explain, historyItems, finishedGroups, wokeAt } from "./board";
 import { carousel } from "./carousel";
 import { button, byId, el } from "./dom";
 import { CardDrag, type Drop } from "./drag";
 import { type Clip, recordings, releaseRecordings } from "./recordings";
 
-const cards = byId("cards"), panel = byId("task"), nav = byId("tabs"), needs = byId("needs");
+const list = byId("list"), cards = byId("cards"), newSection = byId<HTMLFormElement>("new-section"), panel = byId("task"), nav = byId("tabs"), needs = byId("needs");
 const waitingRow = byId("waiting"), queue = byId("queue"), running = byId("running"), next = byId("next");
 const toggle = byId<HTMLButtonElement>("toggle"), create = byId<HTMLButtonElement>("new-task");
 
@@ -23,8 +23,10 @@ let viewing: Task | "new" | null = null;
 let connected = false, saving = false, expired = !token;
 let revision = 0, signature = "", viewedSignature = "";
 let returnY = 0;
+const FINISHED_STEP = 40;
+let finishedShown = FINISHED_STEP;
 let shownWaiting: string[] = [];
-let refused: { task: number; text: string } | null = null;
+let refused: { key: string; text: string } | null = null;  // Shown on the card or divider with that key.
 // Unsaved words, by field. They stay until they are saved or sent, through a reload too.
 const draftKey = (field: string) => "tossup-draft:" + project + ":" + field;
 const drafts = {
@@ -33,7 +35,8 @@ const drafts = {
   set: (field: string, text: string) => sessionStorage.setItem(draftKey(field), text),
   delete: (field: string) => sessionStorage.removeItem(draftKey(field)),
 };
-const drag = new CardDrag(() => tab === "Backlog" && !viewing ? [next, cards] : [next], lifted, dropped);
+const backlogLists = () => tab === "Backlog" && !viewing ? [...cards.querySelectorAll<HTMLElement>(".grid")] : [];
+const drag = new CardDrag(() => [next, ...backlogLists()], lifted, carried, dropped);
 
 /** The page has nothing to show without a board, so the reason takes its place. An open task stays in
  * the browser's history and opens again with the board. */
@@ -44,7 +47,9 @@ function unavailable(text: string) {
   setQueue(false);
   drawConnection();
   needs.hidden = panel.hidden = true;
-  cards.hidden = false;
+  list.hidden = false;
+  list.classList.remove("dated");
+  newSection.hidden = true;
   cards.className = "empty";
   cards.replaceChildren(el("p", text));
 }
@@ -70,13 +75,17 @@ async function api(op = "", args: object = {}) {
   return op === "Preview" ? result.blob() : result.json();
 }
 
-// A refresh replaces the cards, so it waits while one is pressed, dragged or being saved.
+// A refresh replaces the cards, so it waits while one is pressed, dragged or being saved, or a section renamed.
 let pressed = false;
 window.addEventListener("pointerdown", event => {
   pressed = event.button === 0 && !!(event.target as Element).closest?.("button");
 }, true);
 for (const type of ["pointerup", "pointercancel", "blur"]) window.addEventListener(type, () => { pressed = false; }, true);
-const busy = () => pressed || saving || drag.active;
+const renaming = () => {
+  const name = document.activeElement;
+  return name instanceof HTMLInputElement && !!name.closest("#cards .divider") && name.value !== name.defaultValue;
+};
+const busy = () => pressed || saving || drag.active || renaming();
 
 async function refresh() {
   if (expired || busy()) return;
@@ -100,7 +109,7 @@ async function refresh() {
     drawConnection();
   }
   if (seq !== revision || busy()) return;
-  const first = !board, latest = JSON.stringify(data);
+  const first = !board, latest = JSON.stringify(data) + new Date().toDateString();  // At midnight, today becomes yesterday.
   if (latest !== signature) {
     // The refresh right after a refused move keeps the reason on its card. Later news replaces it.
     if (signature || returning) refused = null;
@@ -185,25 +194,39 @@ function render() {
     nav.children[i].setAttribute("aria-pressed", String(!viewing && name === tab));
   });
   setCount(toggle, now.length + after.length);
+  setCount(byId("edge"), now.length + after.length);
 
   const focused = document.activeElement as HTMLElement;
-  const focusedIn = focused?.dataset.task && focused.parentElement;
+  const focusedIn = focused?.dataset.task && focused.closest<HTMLElement>("#cards, #waiting, #running, #next");
+  const focusedSection = focused?.closest<HTMLElement>("#cards .divider")?.dataset.section;
   running.hidden = !now.length;
   running.lastElementChild!.replaceChildren(...now.map(runningCard));
   byId("upcoming").classList.toggle("idle", !after.length);
   byId("empty").hidden = !!(now.length || after.length);
   next.replaceChildren(...after.map((task, i) => taskCard(task, i, next)));
 
-  cards.hidden = !!viewing;
+  list.hidden = !!viewing;
+  newSection.hidden = tab !== "Backlog" || !board.sections;
+  list.classList.toggle("dated", tab === "Done");
   panel.hidden = !viewing;
   drawWaiting(tasks);
   if (!viewing) {
-    cards.className = "grid";
-    cards.dataset.column = tab;
+    cards.className = "";
     cards.setAttribute("aria-label", tab);
-    cards.replaceChildren(...at(tab).map((task, i) => tab === "Backlog" ? taskCard(task, i, cards) : doneCard(task)));
+    if (tab === "Backlog") {
+      cards.replaceChildren(...sectioned(board).flatMap(({ section, tasks }) => {
+        const grid = el("div", "", "grid");
+        grid.dataset.column = "Backlog";
+        grid.dataset.section = String(section?.id ?? "");
+        grid.append(...tasks.map((task, i) => taskCard(task, i, grid)));
+        return section ? [divider(section), grid] : [grid];
+      }));
+    } else {
+      cards.replaceChildren(timeline(at(tab)));
+    }
   }
   if (focusedIn) focusCard(focused.dataset.task!, focusedIn);
+  if (focusedSection) cards.querySelector<HTMLElement>(`.divider[data-section="${focusedSection}"] input`)?.focus({ preventScroll: true });
 }
 
 function focusCard(id: string | number, within: ParentNode = document) {
@@ -225,7 +248,7 @@ function nameAndNumber(task: Task) {
 function taskCard(task: Task, index: number, list: HTMLElement) {
   const node = cardFor(task, "full");
   node.append(nameAndNumber(task));
-  const problem = refused?.task === task.id ? refused.text : "";
+  const problem = refused?.key === "task " + task.id ? refused.text : "";
   const feedback = report(task);
   const text = problem || cardText(task.stage === "Backlog" && feedback || task.brief).trim();
   if (text) node.append(el("span", text, "excerpt" + (problem ? " error" : feedback && task.stage === "Backlog" ? " feedback" : "")));
@@ -235,9 +258,13 @@ function taskCard(task: Task, index: number, list: HTMLElement) {
     const step = ({ ArrowUp: -across, ArrowDown: across, ArrowLeft: -1, ArrowRight: 1 } as Record<string, number>)[event.key];
     if (!event.altKey || !step) return;
     event.preventDefault();
-    if (index + step >= 0 && index + step < list.children.length) {
-      place({ id: task.id, from: task.stage, fromIndex: index, to: task.stage, index: index + step });
-    }
+    const lists = list === next ? [next] : backlogLists();
+    const inside = index + step >= 0 && index + step < list.children.length;
+    // Past its ends, on to the section above or below.
+    const target = inside ? list : lists[lists.indexOf(list) + Math.sign(step)];
+    if (!target) return;
+    place({ id: task.id, from: task.stage, to: task.stage, section: target === next ? undefined : Number(target.dataset.section) || null,
+            index: inside ? index + step : step < 0 ? target.children.length : 0 });
   };
   return node;
 }
@@ -252,26 +279,122 @@ function runningCard(task: Task) {
   return node;
 }
 
-function doneCard(task: Task) {
-  const node = cardFor(task, "done");
-  node.append(el("span", task.title, "name"));
-  return node;
+/** Finished tasks by date, as far back as asked for. */
+function timeline(tasks: Task[]) {
+  const box = el("div", "", "timeline");
+  let left = finishedShown;
+  for (const group of finishedGroups(tasks)) {
+    if (left <= 0) break;
+    const part = el("section"), rows = el("div");
+    for (const { task, when } of group.tasks.slice(0, left)) {
+      const row = button("", "finished", () => openTask(task));
+      row.dataset.task = String(task.id);
+      row.append(el("time", when), el("span", task.title, "name"), el("span", String(task.id), "number"));
+      rows.append(row);
+    }
+    left -= group.tasks.length;
+    part.append(el("h3", group.label), rows);
+    box.append(part);
+  }
+  if (tasks.length > finishedShown) {
+    const more = button("Show more", "", () => {
+      const shown = finishedShown;
+      finishedShown += FINISHED_STEP;
+      render();
+      cards.querySelectorAll<HTMLElement>(".finished")[shown]?.focus({ preventScroll: true });
+    });
+    more.id = "show-more";
+    box.append(more);
+  }
+  return box;
 }
 
 function place(drop: Drop) {
   if (!board || saving) return;
   const from = board.tasks;
   refused = null;
-  board = { ...board, tasks: moved(from, drop.id, drop.to as Task["stage"], drop.index) };
+  board = { ...board, tasks: moved(from, drop.id, drop.to as Task["stage"], drop.index, drop.section) };
   signature = "";
   render();
   void change(drop.from === drop.to ? "Place" : drop.to,
-    { task: drop.id, project_index: drop.index, expected_stage: drop.from }, () => {}, text => {
+    { task: drop.id, project_index: drop.index, section: drop.section, expected_stage: drop.from }, () => {}, text => {
       if (!text) return;
-      refused = { task: drop.id, text };
+      refused = { key: "task " + drop.id, text };
       board = { ...board!, tasks: from };
       render();
     });
+}
+
+// ---- Sections
+
+function changeSection(key: string, op: string, args: object, done = () => {}) {
+  refused = null;
+  void change(op, args, () => {
+    done();
+    signature = "";
+  }, text => {
+    newSection.querySelector(".error")?.remove();
+    if (!text) return;
+    if (key === "new") {
+      newSection.append(el("p", text, "error"));
+      return;
+    }
+    refused = { key, text };
+    render();
+  });
+}
+
+/** A section's name between two lines. It is renamed in place. */
+function divider({ id, name }: Section) {
+  const node = el("form", "", "divider"), middle = el("span"), input = el("input"), key = "section " + id;
+  node.dataset.section = String(id);
+  input.defaultValue = name;
+  input.maxLength = 80;
+  input.autocomplete = "off";
+  input.setAttribute("aria-label", "Section name");
+  const remove = button("", "", () => changeSection(key, "RemoveSection", { section: id }));
+  remove.innerHTML = '<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>';
+  remove.setAttribute("aria-label", "Remove section " + name);
+  // Keeps the name focused, so pressing this does not first save an edit to it.
+  remove.onpointerdown = event => event.preventDefault();
+  middle.append(input, remove);
+  node.append(middle);
+  if (refused?.key === key) node.append(el("p", refused.text, "error"));
+  node.onsubmit = event => {
+    event.preventDefault();
+    input.blur();
+  };
+  input.onkeydown = event => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    input.value = name;
+    input.blur();
+  };
+  input.onblur = () => {
+    const text = input.value.trim();
+    if (!input.isConnected) return;
+    if (text && text !== name) changeSection(key, "RenameSection", { section: id, name: text });
+    else input.value = name;
+  };
+  return node;
+}
+
+{
+  const input = newSection.querySelector("input")!;
+  newSection.onsubmit = event => {
+    event.preventDefault();
+    const name = input.value.trim();
+    if (name) changeSection("new", "AddSection", { project, name }, () => {
+      // The next one may already be typed.
+      if (input.value.trim() === name) input.value = "";
+    });
+  };
+  input.onkeydown = event => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    input.value = "";
+    input.blur();
+  };
 }
 
 // ---- Needs you
@@ -297,12 +420,19 @@ function drawWaiting(tasks: Task[]) {
 let lent = false, putAway = 0;
 const queueCovers = matchMedia("(max-width: 1000px)");  // As in board.css. On a narrow page it hides the task.
 const phone = matchMedia("(max-width: 620px)");  // As in board.css.
+const EDGE_WIDTH = 72;  // As in board.css: how much of the queue shows while a card is dragged.
+const PULL_AWAY = 40;  // How far a card leaves the open queue before it slides back to its edge.
 const SEE_IT_LAND = 450;  // How long a queue opened for a drag stays after a drop in it, in ms.
 
 function setQueue(open: boolean) {
   clearTimeout(putAway);
   lent = false;
+  document.body.classList.remove("peeking");
   if (!open && queue.contains(document.activeElement)) toggle.focus({ preventScroll: true });
+  slideQueue(open);
+}
+
+function slideQueue(open: boolean) {
   document.body.classList.toggle("queueing", open);
   toggle.setAttribute("aria-expanded", String(open));
   queue.inert = !open;
@@ -318,8 +448,19 @@ function lifted() {
   clearTimeout(putAway);
   // On a phone it would hide the Backlog the card may be moving within.
   if (queueOpen() || phone.matches) return;
-  setQueue(true);
+  // Its edge shows, and it opens when the card is carried there.
+  document.body.classList.add("peeking");
   lent = true;
+}
+
+function carried(x: number) {
+  if (!lent) return;
+  const right = queue.offsetLeft + queue.offsetWidth;
+  if (!queueOpen() && x >= right - EDGE_WIDTH) slideQueue(true);
+  else if (queueOpen() && x < queue.offsetLeft - PULL_AWAY) {
+    slideQueue(false);
+    drag.settle();
+  }
 }
 
 function dropped(drop: Drop | null) {
@@ -337,7 +478,12 @@ const viewedId = () => viewing === "new" ? 0 : viewing?.id;
 
 function openTask(task: Task | "new", push = true) {
   if (saving) return;
-  if (!viewing) returnY = window.scrollY;
+  if (!viewing) {
+    returnY = window.scrollY;
+    // The task hides the window's scrollbar. Keep its width, so nothing shifts.
+    const root = document.documentElement;
+    root.style.setProperty("--scrollbar", window.innerWidth - root.clientWidth + "px");
+  }
   clearTask();
   refused = null;
   viewing = task;
@@ -413,7 +559,7 @@ async function loadTask(id: number) {
   try {
     entries = await api("History", { task: id });
   } catch (error) {
-    if (seq === loadId && !viewedSignature) panel.replaceChildren(el("p", (error as Error).message, "error"));
+    if (seq === loadId && !viewedSignature) draw([el("p", (error as Error).message, "error")], actionBar());
     return;
   }
   if (seq !== loadId || viewedId() !== id) return;
@@ -425,40 +571,63 @@ async function loadTask(id: number) {
   viewedSignature = key;
   if (editable(task)) drawEditor(task, entries);
   else drawTask(task, entries);
-  if (first && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
+  if (first && !panel.contains(document.activeElement)) document.getElementById("details")?.focus({ preventScroll: true });
 }
+// What scrolls stays clear of the task's name, which can take several lines.
+const nameSize = new ResizeObserver(([name]) => {
+  panel.style.setProperty("--top", (name.target as HTMLElement).offsetHeight + "px");
+});
 
-function draw(content: Node[], actions: HTMLElement) {
+function draw(content: Node[], actions: HTMLElement, entries: Entry[] = []) {
   const active = document.activeElement as HTMLTextAreaElement | null;
   const focus = panel.contains(active) && active!.id;
   const caret = focus ? [active!.selectionStart, active!.selectionEnd] : [];
   const body = el("div", "", "body");
+  body.id = "details";
+  body.tabIndex = -1;  // Focused, so the keyboard scrolls it.
   body.append(...content);
+  const page = el("div", "", "page");
+  page.append(body, ...(entries.length ? [historySection(entries)] : []));
   actions.hidden = !!decision;
-  panel.replaceChildren(body, ...(actions.childElementCount ? [actions] : []), ...(decision ? [decision] : []));
+  // The log counts its scrolling from the latest entry, so staying there needs nothing. Further back, stay with what is on screen.
+  const old = document.getElementById("log"), back = old?.scrollTop ?? 0, height = old?.scrollHeight ?? 0;
+  const scrolled = [".page", ".body"].map(part => panel.querySelector(part)?.scrollTop ?? 0);
+  panel.replaceChildren(page, ...(actions.childElementCount ? [actions] : []), ...(decision ? [decision] : []));
+  const log = document.getElementById("log");
+  if (log && back < -2) log.scrollTop = back - (log.scrollHeight - height);
+  const name = body.querySelector(".top");
+  nameSize.disconnect();
+  if (name) nameSize.observe(name);
+  panel.style.setProperty("--top", (name?.clientHeight ?? 0) + "px");
+  [page.scrollTop, body.scrollTop] = scrolled;
   if (!focus) return;
   const again = document.getElementById(focus) as HTMLTextAreaElement | null;
   again?.focus({ preventScroll: true });
   if (caret[0] != null) again?.setSelectionRange?.(caret[0], caret[1]);
 }
 
-/** Put a refusal beside the buttons that caused it. */
-function refuse(text: string) {
-  const bar = panel.querySelector<HTMLElement>(".bar:not([hidden])");
-  bar?.querySelector(".error")?.remove();
-  if (!text) return;
+/** Put a refusal beside the button that caused it: in the bar, unless `place` says otherwise. */
+function refuse(text: string, place: Element | null = panel.querySelector(".bar:not([hidden])")) {
+  panel.querySelectorAll(".bar .error, .next-step .error").forEach(error => error.remove());
+  if (!text || !place) return;
   const error = el("p", text, "error");
   error.setAttribute("role", "alert");
-  const question = bar?.querySelector(".question");
+  const question = place.querySelector(".question"), after = place.querySelector(":scope > :not(.danger)");
   if (question) question.after(error);
-  else bar?.querySelector("button:not(.danger)")?.before(error);
+  else place.insertBefore(error, after);
 }
 
 function actionBar(...buttons: HTMLElement[]) {
   const bar = el("div", "", "bar");
   // Named by place, so focus survives a redraw.
   buttons.forEach((item, i) => item.id = "action-" + i);
-  bar.append(...buttons);
+  const others = buttons.filter(item => !item.classList.contains("danger"));
+  bar.append(...buttons.filter(item => item.classList.contains("danger")));
+  if (others.length) {
+    const group = el("div", "", "buttons");
+    group.append(...others);
+    bar.append(group);
+  }
   return bar;
 }
 
@@ -495,6 +664,34 @@ function ask(question: string, action: string, accept: (value: string) => void,
   panel.querySelector<HTMLElement>(".bar")!.hidden = true;
   panel.append(form);
   (words ?? no).focus({ preventScroll: true });
+}
+
+/** The first press turns the button into its own confirmation, such as "Delete task 31?".
+ *  Escape or leaving it turns it back. */
+function confirmButton(label: string, verb: string, what: string, accept: () => void) {
+  const node = button(label, "danger", () => {});
+  const reset = () => {
+    node.classList.remove("destructive");
+    node.textContent = label;
+  };
+  node.onclick = event => {
+    if (event.detail > 1) return;  // A double-click is one press.
+    if (node.classList.contains("destructive")) {
+      reset();
+      return accept();
+    }
+    node.classList.add("destructive");
+    node.replaceChildren(verb, el("span", " " + what), "?");
+    node.focus();
+  };
+  node.onblur = reset;
+  node.onkeydown = event => {
+    if (event.key === "Enter" && event.repeat) event.preventDefault();
+    if (event.key !== "Escape" || !node.classList.contains("destructive")) return;
+    event.stopPropagation();
+    reset();
+  };
+  return node;
 }
 
 function cancelDecision() {
@@ -541,23 +738,29 @@ function drawEditor(task: Task | null, entries: Entry[]) {
 
   function send(op: string) {
     const fields = { title: title.value.trim(), brief: brief.value };
-    void change(op, task ? { task: id, expected_stage: task.stage, ...fields } : { ...fields, project }, () => {
+    let added = false;
+    void change(task ? op : "Add", task ? { task: id, expected_stage: task.stage, ...fields } : { ...fields, project, ...(op === "Ready" && { queue: true }) }, () => {
       keys.forEach(key => drafts.delete(key));
       tab = task && tab === "Done" ? "Done" : "Backlog";
       closeTask();
-    }, refuse);
+      added = !task && op === "Ready";
+      if (added) setQueue(true);
+    }, text => refuse(text, op === "Edit" || queued ? undefined : next)).then(() => {
+      // It joins the end of the queue, which the refresh has now drawn.
+      if (added) [...queue.querySelectorAll("#next .card")].at(-1)?.scrollIntoView({ block: "nearest" });
+    });
   }
 
-  const queued = task?.stage === "Ready";
+  const queued = task?.stage === "Ready", next = el("div", "", "next-step");
   const target = queued ? "Backlog" : "Ready";
-  const save = button(task ? "Save" : "Add to Backlog", queued || !task ? "primary" : "", () => send(task ? "Edit" : "Add"));
+  const save = button(task ? "Save" : "Add to Backlog", queued ? "primary" : "", () => send(task ? "Edit" : "Add"));
   const move = button("", queued ? "" : "primary", () => send(target));
   const check = () => {
     const changed = keys.some(key => drafts.has(key));
     save.disabled = !changed || !title.value.trim();
     move.disabled = !title.value.trim();
-    move.textContent = queued ? changed ? "Save and move to Backlog" : "Move to Backlog"
-      : changed ? "Save and add to queue" : "Add to queue";
+    if (!queued) move.textContent = task && changed ? "Save and add to queue" : "Add to queue";
+    else move.replaceChildren(changed ? el("span", "Save and ") : "", el("b", changed ? "move" : "Move"), el("span", " to Backlog"));
   };
   title.addEventListener("input", check);
   brief.addEventListener("input", check);
@@ -565,35 +768,48 @@ function drawEditor(task: Task | null, entries: Entry[]) {
   check();
 
   const buttons: HTMLElement[] = [];
-  if (task?.tree && !queued) buttons.push(button("Discard…", "danger", () => discard(task)));
+  if (task?.tree && !queued) buttons.push(discardButton(task));
   if (task && !task.tree) {
-    buttons.push(button("Delete…", "danger", () => ask("Delete this task?", "Delete task",
-      () => void change("Delete", { task: id, expected_stage: task.stage }, closeTask, refuse), { danger: true })));
+    buttons.push(confirmButton("Delete…", "Delete", "task " + id, () => void change("Delete", { task: id, expected_stage: task.stage }, closeTask, refuse)));
   }
-  if (!task) buttons.push(save);
-  else buttons.push(...(queued ? [move, save] : [save, move]));
+  if (task) buttons.push(...(queued ? [move, save] : [save]));
 
   const content: Node[] = [field("Title", title), field("Description", brief)];
+  if (!queued) {
+    // The next thing to press after writing the description.
+    move.id = "next-step";
+    if (!task) next.append(save);
+    next.append(move);
+    content.push(next);
+  }
   const feedback = task ? report(task) : "";
-  if (feedback && task!.stage === "Backlog") content.unshift(section("Agent feedback", feedback));
-  if (entries.length) content.push(historySection(entries));
-  draw(content, actionBar(...buttons));
+  if (feedback && task!.stage === "Backlog") content.unshift(quote("Agent feedback", feedback));
+  const bar = actionBar(...buttons);
+  if (task) bar.append(el("span", "Task " + task.id, "task-number"));
+  draw(content, bar, entries);
   if (!task) title.focus({ preventScroll: true });
 }
 
-function discard(task: Task) {
+function discardButton(task: Task) {
   function submit(confirmed?: string[]) {
     void change("Discard", { task: task.id, confirmed, expected_stage: task.stage }, (files: string[] | null) => {
       if (files) ask("Delete these files too?", "Delete files", () => submit(files), { danger: true, files });
       else closeTask();
     }, refuse);
   }
-  ask("Discard this task and delete its worktree folder?", "Discard task", () => submit(), { danger: true });
+  return confirmButton("Discard…", "Discard", "task " + task.id, () => submit());
 }
 
 function section(heading: string, text: string) {
   const box = el("section");
   box.append(el("h3", heading), el("p", text));
+  return box;
+}
+
+/** Someone's exact words, in a bubble. In a task's history the operator's are on the right. */
+function quote(heading: string, text: string, mine = false) {
+  const box = el("section", "", mine ? "quote mine" : "quote");
+  box.append(el("h3", heading), el("blockquote", text));
   return box;
 }
 
@@ -605,45 +821,32 @@ function fileLink(id: number, name: string) {
   return link;
 }
 
+/** A task's history, in its own scrolling column. It opens at the latest entry. */
 function historySection(entries: Entry[]) {
-  const box = el("section", "", "history");
-  box.append(el("h3", "History"));
-  const today = new Date();
-  let day = today.toDateString(), minute = -1;
-  let group: HTMLElement | undefined;
-  for (const { entry, label, message } of historyItems(entries)) {
-    const date = new Date(entry.at * 1000);
-    if (day !== date.toDateString()) {
-      day = date.toDateString();
-      const heading = date.toLocaleDateString("en-US", {
-        month: "short", day: "numeric", year: date.getFullYear() === today.getFullYear() ? undefined : "numeric",
-      });
-      box.append(el("div", heading, "day"));
-    }
-    if (!group || minute !== Math.floor(entry.at / 60)) {
-      minute = Math.floor(entry.at / 60);
-      const row = el("div", "", "moment");
-      const when = el("time", historyTime(date));
-      when.dateTime = date.toISOString();
-      group = el("div");
-      row.append(when, group);
-      box.append(row);
-    }
+  const log = el("section", "", "history"), talk = el("div");
+  log.id = "log";
+  log.tabIndex = 0;
+  log.setAttribute("role", "log");
+  log.setAttribute("aria-label", "History");
+  log.append(talk);
+  let before: number | undefined;
+  for (const { entry, label, message, mine } of historyItems(entries)) {
+    const woke = wokeAt(entry.at, before);
+    before = entry.at;
+    if (woke) talk.append(el("time", woke, "day"));
     if (entry.author === "attachment") {
-      group.append(fileLink(entry.id, JSON.parse(entry.body).name));
+      talk.append(fileLink(entry.id, JSON.parse(entry.body).name));
     } else if (entry.permission) {
       const info = explain(entry.permission);
-      group.append(el("p", "You " + message.toLowerCase() + " — " + info.summary, "event"));
-      if (info.details) group.append(el("p", info.details));
-      if (info.explanation) group.append(section("Agent explanation", info.explanation));
-      if (info.denial) group.append(section("Your reason", info.denial));
-    } else if (label) {
-      group.append(section(label, message));
+      talk.append(quote("Permission request", [info.summary, info.details].filter(Boolean).join("\n")));
+      if (info.explanation) talk.append(quote("Agent explanation", info.explanation));
+      talk.append(el("p", "You " + message.toLowerCase() + " this", "event"));
+      if (info.denial) talk.append(quote("Your reason", info.denial, true));
     } else {
-      group.append(el("p", message, "event"));
+      talk.append(label ? quote(label, message, mine) : el("p", message, "event"));
     }
   }
-  return box;
+  return log;
 }
 
 /** Two columns, or one when there is nothing for the second. */
@@ -662,7 +865,9 @@ function columns(cls: string, left: Node[], right: Node[]) {
 function drawTask(task: Task, entries: Entry[]) {
   const { id, stage } = task;
   const permission = task.permissions[0];
-  const content: Node[] = [el("h2", task.title)];
+  const top = el("div", "", "line top");
+  top.append(el("h2", task.title), el("span", String(id), "number"));
+  const content: Node[] = [top];
   const main: Node[] = [], actions: HTMLElement[] = [];
   const act = (op: string, args: object, done = closeTask, key = "") => void change(op, args, () => {
     drafts.delete(key);
@@ -671,10 +876,9 @@ function drawTask(task: Task, entries: Entry[]) {
   const resume = (key: string) => (text: string) => act("Resume", { task: id, text, expected_stage: stage }, closeTask, key);
 
   if (task.run) {
-    actions.push(button(permission ? "Stop agent…" : "Stop…", "danger", () =>
-      ask("Stop this agent?", "Stop agent", () => act("Stop", { task: id }), { danger: true })));
+    actions.push(confirmButton("Stop…", "Stop", "agent", () => act("Stop", { task: id })));
   } else if (stage === "Review" || stage === "Stuck" || (stage === "Done" && task.tree)) {
-    actions.push(button("Discard…", "danger", () => discard(task)));
+    actions.push(discardButton(task));
   }
 
   if (permission) {
@@ -686,7 +890,7 @@ function drawTask(task: Task, entries: Entry[]) {
     const check = () => send.disabled = !words.value.trim();
     words.addEventListener("input", check);
     check();
-    main.push(section(question ? "Question" : "Stuck", report(task)), field(question ? "Your answer" : "Instructions", words));
+    main.push(quote(question ? "Question" : "Stuck", report(task)), field(question ? "Your answer" : "Instructions", words));
     actions.push(send);
   } else if (stage === "Working" || stage === "Merging") {
     const time = el("p", workingState(task), "since");
@@ -702,9 +906,9 @@ function drawTask(task: Task, entries: Entry[]) {
   }
 
   const submitted = stage === "Review" || stage === "Done" ? submittedReport(entries) : "";
-  if (submitted) main.push(section("Report", submitted));
+  if (submitted) main.push(quote("Report", submitted));
   const aside: Node[] = [], clips: Clip[] = [];
-  if (task.brief && !permission) aside.push(section("Description", task.brief));
+  if (task.brief && !permission) aside.push(quote("Description", task.brief, task.creator !== "agent"));
   const files = el("section");
   for (const entry of [...entries].reverse()) {
     if (entry.author !== "attachment") continue;
@@ -717,8 +921,7 @@ function drawTask(task: Task, entries: Entry[]) {
     aside.push(files);
   }
   content.push(...(clips.length ? columns("watch", [...main, ...aside], [recordings(clips, id => api("Preview", { id }))]) : columns("read", main, aside)));
-  if (entries.length) content.push(historySection(entries));
-  draw(content, actionBar(...actions));
+  draw(content, actionBar(...actions), entries);
 }
 
 function permissionView(task: Task, permission: Permission, actions: HTMLElement[],
@@ -729,8 +932,8 @@ function permissionView(task: Task, permission: Permission, actions: HTMLElement
   }, key);
   const left: Node[] = [];
   if (info.insisted) {
-    if (info.denial) left.push(section("You denied this", info.denial));
-    left.push(section("The agent’s explanation", info.explanation));
+    if (info.denial) left.push(quote("You denied this", info.denial, true));
+    left.push(quote("The agent’s explanation", info.explanation));
     actions.push(button("Deny for good…", "", () => ask("Deny for good", "Deny for good",
       value => answer("deny", value), { danger: true, input: key })));
   } else {

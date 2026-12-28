@@ -1,7 +1,9 @@
 """The board's page in a real browser, against a throwaway project on its own port."""
 
+import json
 import threading
 import time
+from pathlib import Path
 
 import pytest
 import uvicorn
@@ -12,13 +14,14 @@ from tossup.desktop import web
 from tossup.workers import Factory
 
 sync = pytest.importorskip("playwright.sync_api")
+# Scrollbars are shown, as in the real app, and take 15 pixels. Nothing may move when a task hides the window's.
 
 
 @pytest.fixture(scope="module")
 def browser():
     with sync.sync_playwright() as playwright:
         try:
-            running = playwright.chromium.launch()
+            running = playwright.chromium.launch(ignore_default_args=["--hide-scrollbars"])
         except sync.Error:
             pytest.skip("Run: playwright install chromium")
         yield running
@@ -63,6 +66,11 @@ class Page:
         self.page.mouse.move(box["x"] + 68, box["y"] + 43, steps=2)
         self.page.wait_for_timeout(450)
         return box
+
+    def reach_queue(self):
+        """Carry the held card to the queue's edge, which opens it."""
+        self.page.mouse.move(self.page.viewport_size["width"] - 30, 500, steps=8)
+        self.page.wait_for_timeout(400)
 
     def drop(self):
         self.page.mouse.up()
@@ -109,6 +117,8 @@ def test_card_drops_into_queue_at_pointer(tossup, queued, shown):
     tossup.lift("#cards .card")
     held = page.locator(".floating").bounding_box()
     assert held["width"] > 300 and abs(held["height"] - 94) < 1
+    if not shown:
+        tossup.reach_queue()
     y = page.locator("#next .card").nth(1).bounding_box()["y"] + 5 if queued else 500
     page.mouse.move(1250, y, steps=5)
     page.wait_for_timeout(250)
@@ -193,15 +203,13 @@ def test_escape_closes_the_question_then_the_queue_then_the_task(tossup):
     page = tossup.open()
     page.locator("#cards .card").click()
     page.locator("#title").wait_for()
-    assert tossup.focused() == "task"
+    assert tossup.focused() == "details"
     tossup.queue(True)
     assert page.locator("#title").is_visible()
-    delete = page.get_by_role("button", name="Delete…")
-    delete.click()
-    page.locator(".decision").wait_for()
-    assert not delete.is_visible()
+    page.locator(".bar .danger").click()
+    assert page.locator(".bar .destructive").count() == 1
     page.keyboard.press("Escape")
-    assert page.locator(".decision").count() == 0
+    assert page.locator(".bar .destructive").count() == 0
     assert page.evaluate("document.activeElement.textContent") == "Delete…"
     page.keyboard.press("Escape")
     assert page.locator("#toggle").get_attribute("aria-expanded") == "false" and page.locator("#title").is_visible()
@@ -329,8 +337,8 @@ def test_header_stays_in_one_row(tossup, width):
     edges = page.locator("header button").evaluate_all("all => all.flatMap(b => [b.offsetLeft, b.offsetLeft + b.offsetWidth])")
     assert edges == sorted(edges)
     ends = page.locator("header > :is(.logo, nav, button):visible").evaluate_all(
-        "all => [all[0].getBoundingClientRect().left, innerWidth - all.at(-1).getBoundingClientRect().right]")
-    assert ends == pytest.approx([min(27, width * .04) - 4 * (width <= 700), min(27, width * .04)], abs=.5)
+        "all => [all[0].getBoundingClientRect().left, innerWidth - 15 - all.at(-1).getBoundingClientRect().right]")
+    assert ends == [27 - 4 * (width <= 700), 27]
     assert page.locator("header button").last.get_attribute("id") == "toggle"
     before = [box.bounding_box() for box in page.locator("header button").all()]
     page.get_by_role("button", name="Done").click()
@@ -338,20 +346,62 @@ def test_header_stays_in_one_row(tossup, width):
     assert [box.bounding_box() for box in page.locator("header button").all()] == before
 
 
-def test_history_is_open_with_days_apart(tossup):
+def test_history_reads_as_a_conversation(tossup):
     (task,) = tossup.add("Done", "One")
     now = time.time()
-    tossup.sql("UPDATE history SET at=?", now - 3 * 86400)
-    for at, body in ((now - 3 * 86400, "Note Earlier"), (now - 1, "Note Latest")):
-        tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,?,?)", task, at, "worker", body)
+    tossup.sql("DELETE FROM history")
+    request = '{"tool":"Bash","input":{"command":"make","description":"Build it"}}'
+    for ago, author, body in (
+        (3 * 86400, "operator", "Created"),
+        (3 * 86400 - 60, "worker", "Needs you Which one?"),
+        (3 * 86400 - 3600, "operator", "Resume The first"),
+        (9000, "operator", "deny " + request + " Not yet"),
+        (60, "worker", "Note Latest"),
+    ):
+        tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,?,?)", task, now - ago, author, body)
     page = tossup.open()
     page.get_by_role("button", name="Done").click()
-    page.locator("#cards .card").click()
+    page.locator(".finished").click()
     history = page.locator(".history")
     history.wait_for()
-    assert page.locator(".day").count() == 1 and page.locator("details").count() == 0
-    text = history.inner_text()
-    assert text.index("Latest") < text.index("Earlier")
+    # A time shows at the start and after more than an hour of quiet.
+    assert [item.split(" ")[0] for item in page.locator("#log > div > *").evaluate_all(
+        "all => all.map(item => item.matches('time') ? 'time' : item.innerText)")].count("time") == 3
+    words = history.locator("blockquote").all_inner_texts()
+    assert words == ["Which one?", "The first", "Build it\nBash\nmake", "Not yet", "Latest"]
+    assert history.locator(".mine blockquote").all_inner_texts() == ["The first", "Not yet"]
+    left, _, right, _ = boxes(page, "#log > div")[0]
+    for quote in history.locator(".quote").all():
+        box = quote.bounding_box()
+        if "mine" in quote.get_attribute("class"):
+            assert box["x"] + box["width"] == pytest.approx(right, abs=1)
+        else:
+            assert box["x"] == pytest.approx(left, abs=1)
+
+
+def test_done_is_a_timeline_that_goes_further_back(tossup):
+    ids = tossup.add("Done", *[f"Task {n}" for n in range(45)])
+    now = time.time()
+    for n, task in enumerate(ids):
+        tossup.sql("UPDATE history SET at=? WHERE task=?", now - n * 40 * 86400, task)
+        tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'operator','Merged abc')", task, now - n * 40 * 86400)
+    # Something that happened after a merge does not move the task forward.
+    tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'worker','Note Later')", ids[3], now)
+    page = tossup.open()
+    page.get_by_role("button", name="Done").click()
+    rows = page.locator(".finished .name")
+    assert rows.all_inner_texts() == [f"Task {n}" for n in range(40)]
+    assert page.locator(".timeline h3").first.inner_text() == "Today" and page.locator("#cards .card").count() == 0
+    page.get_by_role("button", name="Show more").click()
+    assert rows.count() == 45 and page.get_by_role("button", name="Show more").count() == 0
+    assert page.evaluate("document.activeElement.querySelector('.name').textContent") == "Task 40"
+    tossup.refresh()
+    assert rows.count() == 45
+    page.keyboard.press("Enter")
+    page.locator("#task .top").wait_for()
+    page.keyboard.press("Escape")
+    page.locator("#task").wait_for(state="hidden")
+    assert page.evaluate("document.activeElement.querySelector('.name').textContent") == "Task 40"
 
 
 def test_resizing_does_not_move_the_header(tossup):
@@ -373,10 +423,705 @@ def test_task_page_lines_up_with_the_header(tossup, width):
 
     def margins(selector):
         return page.locator(selector).first.evaluate(
-            "item => [item.getBoundingClientRect().left, document.documentElement.clientWidth - item.getBoundingClientRect().right]")
+            "item => [item.getBoundingClientRect().left, innerWidth - 15 - item.getBoundingClientRect().right]")
 
     assert margins("#cards .card")[0] == 9
     page.locator("#cards .card").first.click()
-    margin = pytest.approx(min(27, width * .04), abs=.5)
-    assert margins("#title") == [margin, margin]
-    assert [margins(".bar .danger")[0], margins(".bar .primary")[1], margins("#toggle")[1]] == [margin] * 3
+    page.locator("#title").wait_for()
+    title, = boxes(page, "#title")
+    assert (title[0], details_end(page) - title[2]) == (27, 27)
+    assert [margins(".bar .danger")[0], page.locator(".bar button").last.evaluate(
+        "item => innerWidth - 15 - item.getBoundingClientRect().right"), margins("#toggle")[1]] == [27] * 3
+
+
+@pytest.mark.parametrize("stage", ["Backlog", "Ready"])
+@pytest.mark.parametrize("width", [375, 390, 500, 700, 760, 1440])
+def test_task_number_stays_on_the_buttons_row(tossup, stage, width):
+    tossup.sql("INSERT INTO sqlite_sequence(name,seq) VALUES('tasks',1233)")
+    number, = tossup.add(stage, "One")
+    page = tossup.open(width=width)
+    if stage == "Ready":
+        page.locator("#toggle").click()
+    page.locator("#next .card" if stage == "Ready" else "#cards .card").click()
+    page.locator("#title").wait_for()
+    # Where it would cover the task, the queue has closed by itself.
+    if page.locator("#toggle").get_attribute("aria-expanded") == "true":
+        page.locator("#toggle").click()
+    page.wait_for_timeout(400)
+    # The longest buttons this page has.
+    page.locator("#title").fill("Changed")
+    page.locator(".bar .danger").click()
+    label, = boxes(page, ".task-number")
+    client = width - 15
+    assert page.locator(".task-number").inner_text() == f"Task {number}" and number > 999
+    if stage == "Backlog" or width > 480:
+        assert (label[0] + label[2]) / 2 == pytest.approx(width / 2, abs=8)
+    buttons = boxes(page, ".bar button")
+    assert buttons[0][0] == 27 and buttons[-1][2] == client - 27
+    for left, top, right, bottom in buttons:
+        assert right <= label[0] or left >= label[2]
+        assert (top + bottom) / 2 == pytest.approx((label[1] + label[3]) / 2, abs=1)
+
+
+def test_finished_tasks_show_their_number_at_the_right(tossup):
+    long, short = tossup.add("Done", "A finished task whose title is far too long for its card " * 3, "Short")
+    page = tossup.open()
+    page.get_by_role("button", name="Done").click()
+    for number in (long, short):
+        card = page.locator(".finished").filter(has=page.get_by_text(str(number), exact=True))
+        label = card.locator(".number").bounding_box()
+        assert card.locator(".name").bounding_box()["x"] + card.locator(".name").bounding_box()["width"] <= label["x"]
+
+
+@pytest.mark.parametrize("stage", ["Done", "Working"])
+def test_open_task_shows_its_number_at_the_top_right(tossup, stage):
+    number, = tossup.add(stage, "A long title that has to wrap before it reaches the number " * 3)
+    page = tossup.open()
+    page.locator("#toggle" if stage == "Working" else "nav button >> nth=1").click()
+    page.locator(".card, .finished").filter(has=page.get_by_text(str(number), exact=True)).click()
+    if stage == "Working":
+        page.locator("#toggle").click()
+        page.wait_for_timeout(400)
+    title, label = page.locator("#task h2").first.bounding_box(), page.locator("#task .number").bounding_box()
+    assert title["x"] + title["width"] <= label["x"] and abs(title["y"] - label["y"]) <= 1
+    assert details_end(page) - label["x"] - label["width"] == pytest.approx(27, abs=1)
+
+
+def test_bottom_bar_text_cannot_be_selected(tossup):
+    tossup.add("Backlog", "One")
+    page = tossup.open()
+    page.locator("#cards .card").click()
+    assert page.locator(".task-number").evaluate("item => getComputedStyle(item.parentElement).userSelect") == "none"
+    page.locator(".task-number").dblclick()
+    assert page.evaluate("getSelection().toString()") == ""
+
+
+def test_padding_is_the_same_at_every_width(tossup):
+    tossup.add("Backlog", "One")
+    page = tossup.open()
+    page.locator("#cards .card").click()
+    page.locator("#title").wait_for()
+    found = set()
+    for width in range(1440, 340, -20):
+        page.set_viewport_size({"width": width, "height": 800})
+        found.add(tuple(page.locator("header, .body, .bar").evaluate_all("all => all.map(item => getComputedStyle(item).paddingLeft)")) + (
+            width - page.locator("#toggle").bounding_box()["x"] - page.locator("#toggle").bounding_box()["width"],
+            width - boxes(page, ".bar button")[-1][2]))
+    assert len(found) == 1
+
+
+def test_every_outlined_button_matches_its_text(tossup):
+    tossup.add("Backlog", "One")
+    page = tossup.open()
+    page.locator("#cards .card").click()
+    page.locator("#title").wait_for()
+
+    def mismatched():
+        return page.locator("button:not(nav button, .card, .primary, .destructive):visible").evaluate_all("""all => all.filter(item => {
+            const probe = item.ownerDocument.createElement("i");
+            probe.style.color = "color-mix(in srgb, " + getComputedStyle(item).color + " 75%, transparent)";
+            document.body.append(probe);
+            const expected = getComputedStyle(probe).color;
+            probe.remove();
+            return getComputedStyle(item).borderTopColor !== expected;
+        }).map(item => item.textContent)""")
+
+    assert mismatched() == []
+
+
+@pytest.mark.parametrize("width", [360, 1440])
+def test_delete_confirms_in_its_own_button(tossup, width):
+    number, = tossup.add("Backlog", "One")
+    page = tossup.open(width=width)
+    page.locator("#cards .card").click()
+    page.locator("#title").wait_for()
+    delete = page.locator(".bar .danger")
+
+    def others():
+        return page.locator(".bar, .bar > :not(.danger)").evaluate_all(
+            "all => all.map(item => JSON.stringify(item.getBoundingClientRect()))")
+
+    before = others()
+    left = delete.bounding_box()["x"]
+    question = f"Delete task {number}?" if width > 760 else "Delete?"
+    delete.dblclick()
+    assert delete.inner_text() == question
+    assert others() == before and delete.bounding_box()["x"] == left
+
+    page.keyboard.press("Escape")
+    assert delete.inner_text() == "Delete…" and page.locator("#title").is_visible()
+    page.wait_for_timeout(600)
+    delete.click()
+    page.locator("#description").click()
+    assert delete.inner_text() == "Delete…"
+    assert tossup.order("Backlog") == [number]
+
+    page.wait_for_timeout(600)
+    delete.click()
+    page.wait_for_timeout(600)
+    delete.click()
+    page.locator("#task").wait_for(state="hidden")
+    assert tossup.order("Backlog") == []
+
+
+@pytest.mark.parametrize("width", [390, 701, 1440])
+def test_actions_stay_under_the_header_or_at_the_bottom_of_a_phone(tossup, width):
+    tossup.add("Backlog", "One")
+    page = tossup.open(width=width, height=400)
+    page.locator("#cards .card").click()
+    page.locator("#title").wait_for()
+    for scroll in (0, 100):
+        assert scroll_task(page, scroll) == scroll
+        bar = page.locator(".bar").bounding_box()
+        assert (bar["y"] == 66) if width > 700 else (bar["y"] + bar["height"] == 400)
+        # Smaller than elsewhere, except where they are tapped.
+        assert page.locator(".bar button").first.bounding_box()["height"] == (34 if width > 700 else 42)
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_add_to_queue_is_centered_after_the_description(tossup, width):
+    number, = tossup.add("Backlog", "One")
+    page = tossup.open(width=width)
+    page.locator("#cards .card").click()
+    page.locator("#description").fill("Changed")
+    add = page.get_by_role("button", name="Save and add to queue")
+    box, words = add.bounding_box(), page.locator("#description").bounding_box()
+    assert box["x"] + box["width"] / 2 == pytest.approx(words["x"] + words["width"] / 2, abs=1)
+    assert 0 < box["y"] - words["y"] - words["height"] < 40
+    assert page.locator(".bar button").all_inner_texts() == ["Delete…", "Save"]
+    add.click()
+    page.locator("#task").wait_for(state="hidden")
+    assert tossup.order("Ready") == [number]
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_add_to_backlog_is_centered_after_the_description(tossup, width):
+    page = tossup.open(width=width)
+    page.get_by_role("button", name="New task").click()
+    add = page.get_by_role("button", name="Add to Backlog")
+    assert add.is_disabled() and page.locator(".bar").count() == 0
+    page.locator("#title").fill("Made here")
+    (left, top, _, _), (_, second, right, _) = boxes(page, ".next-step button")
+    words, = boxes(page, "#description")
+    assert (left + right) / 2 == pytest.approx((words[0] + words[2]) / 2, abs=1)
+    assert top == second and 0 < top - words[3] < 40
+    # A refusal shows beside it and keeps what was written.
+    tossup.sql("UPDATE projects SET archived=1")
+    add.click()
+    error = page.locator(".next-step .error")
+    error.wait_for()
+    assert error.is_visible() and page.locator("#title").input_value() == "Made here"
+    tossup.sql("UPDATE projects SET archived=0")
+    add.click()
+    page.locator("#task").wait_for(state="hidden")
+    assert len(tossup.order("Backlog")) == 1
+
+
+@pytest.mark.parametrize("width", [360, 1440])
+@pytest.mark.parametrize("stage, word, what", [("Review", "Discard", "task {}"), ("Working", "Stop", "agent")])
+def test_discard_and_stop_confirm_in_their_own_buttons(tossup, width, stage, word, what):
+    number, = tossup.add(stage, "One")
+    if stage == "Working":
+        tossup.sql("UPDATE tasks SET run=? WHERE id=?", "run", number)
+    page = tossup.open(width=width)
+    if stage == "Working":
+        page.locator("#toggle").click()
+    page.locator(".card:visible").first.click()
+    button = page.locator(".bar .danger")
+    button.wait_for()
+    page.wait_for_timeout(400)
+
+    def others():
+        return page.locator(".bar, .bar > :not(.danger)").evaluate_all(
+            "all => all.map(item => JSON.stringify(item.getBoundingClientRect()))")
+
+    before = others()
+    button.click()
+    assert button.inner_text() == (word + " " + what.format(number) + "?" if width > 760 else word + "?")
+    assert others() == before and page.locator(".decision").count() == 0
+    page.keyboard.press("Escape")
+    assert button.inner_text() == word + "…" and page.locator("#task").is_visible()
+
+
+def test_queue_shows_its_edge_until_a_card_is_carried_there(tossup):
+    (task, *_) = tossup.add("Backlog", *"ABCDEF")
+    page = tossup.open()
+    state = """() => {
+        const queue = document.querySelector("#queue");
+        return [Math.round(document.documentElement.clientWidth - queue.getBoundingClientRect().left),
+                Math.round(parseFloat(getComputedStyle(document.querySelector("main")).marginRight)), queue.inert];
+    }"""
+    width = page.locator("#queue").evaluate("queue => queue.offsetWidth")
+    tossup.lift("#cards .card")
+    assert page.evaluate(state) == [72, 72, True]
+    assert page.locator("#edge").evaluate("edge => getComputedStyle(edge).opacity") == "1"
+    # Anywhere among the cards it stays put, the last column included.
+    page.mouse.move(1300, 300, steps=8)
+    page.wait_for_timeout(400)
+    assert page.evaluate(state) == [72, 72, True] and page.locator("#next .gap").count() == 0
+    tossup.reach_queue()
+    assert page.evaluate(state) == [width, width, False] and page.locator("#next .gap").count() == 1
+    page.mouse.move(400, 250, steps=8)
+    page.wait_for_timeout(700)
+    assert page.evaluate(state) == [72, 72, True] and page.locator("#cards .gap").count() == 1
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(400)
+    assert page.evaluate(state)[1:] == [0, True]
+    page.mouse.up()
+    assert tossup.order("Backlog")[0] == task
+
+
+def test_quick_throw_to_the_edge_queues(tossup):
+    (task, _) = tossup.add("Backlog", "One", "Two")
+    page = tossup.open()
+    box = page.locator("#cards .card").first.bounding_box()
+    page.mouse.move(box["x"] + 60, box["y"] + 40)
+    page.mouse.down()
+    page.mouse.move(1430, 400, steps=4)
+    page.mouse.up()
+    page.wait_for_timeout(700)
+    assert tossup.order("Ready") == [task]
+
+
+def sections(page):
+    """The Backlog as shown: each divider's name and the titles under it."""
+    return page.locator("#cards").evaluate("""cards => [...cards.children].map(item => item.matches(".divider")
+        ? item.querySelector("input").value : [...item.querySelectorAll(".name")].map(name => name.textContent))""")
+
+
+def test_sections_are_added_filled_renamed_and_removed(tossup):
+    tossup.add("Backlog", "A", "B", "C", "D")
+    page = tossup.open()
+    field, plus = page.get_by_placeholder("New section"), page.get_by_role("button", name="Add section")
+    assert not plus.is_visible()
+    field.fill("Later")
+    plus.click()
+    page.locator("#cards .divider").wait_for()
+    assert sections(page) == [["A", "B", "C", "D"], "Later", []] and field.input_value() == "" and not plus.is_visible()
+    field.fill("Someday")
+    field.press("Enter")
+    page.locator("#cards .divider").nth(1).wait_for()
+
+    for title, section in (("B", "Later"), ("D", "Later"), ("A", "Someday")):
+        tossup.lift(f"#cards .card:has(.name:text-is('{title}'))")
+        name = page.locator(f"#cards .divider:has(input[value={section}])").bounding_box()
+        page.mouse.move(1000, name["y"] + name["height"] + 40, steps=8)
+        page.wait_for_timeout(300)
+        # Making room can move the section, so follow it.
+        name = page.locator(f"#cards .divider:has(input[value={section}])").bounding_box()
+        page.mouse.move(1000, name["y"] + name["height"] + 40, steps=4)
+        page.wait_for_timeout(300)
+        tossup.drop()
+    assert sections(page) == [["C"], "Later", ["B", "D"], "Someday", ["A"]]
+    page.reload()
+    page.locator("#cards .card").first.wait_for()
+    assert sections(page) == [["C"], "Later", ["B", "D"], "Someday", ["A"]]
+
+    # Alt and an arrow go past a section's end into the next.
+    page.locator("#cards .card", has_text="D").focus()
+    page.keyboard.press("Alt+ArrowRight")
+    page.wait_for_timeout(500)
+    assert sections(page) == [["C"], "Later", ["B"], "Someday", ["D", "A"]]
+    assert page.evaluate("document.activeElement.querySelector('.name').textContent") == "D"
+
+    name = page.locator("#cards .divider input").first
+    name.fill("Soon")
+    tossup.refresh()
+    assert name.input_value() == "Soon"
+    name.press("Escape")
+    assert name.input_value() == "Later"
+    name.fill("Next month")
+    name.press("Enter")
+    page.wait_for_timeout(500)
+    page.locator("#cards .divider").nth(1).hover()
+    page.get_by_role("button", name="Remove section Someday").click()
+    page.wait_for_timeout(500)
+    assert sections(page) == [["C"], "Next month", ["B", "D", "A"]]
+
+
+def test_board_works_with_a_tossup_from_before_sections(tossup):
+    tossup.add("Backlog", "A", "B")
+
+    def older(route):
+        response = route.fetch()
+        data = response.json()
+        if isinstance(data, dict):
+            data.pop("sections", None)
+        route.fulfill(response=response, json=data)
+
+    tossup.page.route("**/api*", older)
+    page = tossup.open()
+    assert sections(page) == [["A", "B"]] and not page.locator("#new-section").is_visible()
+
+
+def test_slow_section_save_keeps_what_is_typed_next(tossup):
+    page = tossup.open()
+
+    def slow(route):
+        if route.request.method == "POST":
+            time.sleep(0.8)
+        route.continue_()
+
+    page.route("**/api*", slow)
+    field = page.get_by_placeholder("New section")
+    field.fill("First")
+    field.press("Enter")
+    field.fill("Second")
+    page.locator("#cards .divider").wait_for()
+    assert field.input_value() == "Second"
+
+
+def boxes(page, selector):
+    return page.locator(selector).evaluate_all("""all => all.map(item => {
+        const { left, top, right, bottom } = item.getBoundingClientRect();
+        return [left, top, right, bottom].map(Math.round);
+    })""")
+
+
+@pytest.mark.parametrize("stage, word", [("Working", "Stop"), ("Done", "Discard")])
+def test_refused_stop_and_discard_say_why(tossup, stage, word):
+    number, = tossup.add(stage, "One")
+    tossup.sql("UPDATE tasks SET run='run', tree='gone' WHERE id=?" if stage == "Working"
+               else "UPDATE tasks SET tree='gone' WHERE id=?", number)
+    page = tossup.open()
+    page.locator("#toggle" if stage == "Working" else "#tabs button:last-child").click()
+    page.locator(".card:visible, .finished").last.click()
+    page.route("**/api*", lambda route: route.abort() if route.request.method == "POST" else route.continue_())
+    page.locator(".bar .danger").click()
+    page.locator(".bar .danger").click()
+    page.locator(".bar .error").wait_for()
+    assert page.locator(".bar .error").inner_text() == "Not connected"
+
+
+@pytest.mark.parametrize("width", [390, 740, 1440])
+def test_refusals_show_beside_the_button_pressed(tossup, width):
+    tossup.add("Backlog", "One")
+    page = tossup.open(width=width)
+    page.locator("#cards .card").click()
+    page.locator("#description").fill("Changed")
+    page.route("**/api*", lambda route: route.fulfill(status=400, json="The task branch or repository changed meanwhile")
+               if route.request.method == "POST" else route.continue_())
+    buttons = boxes(page, ".bar button")
+    page.get_by_role("button", name="Save and add to queue").click()
+    page.locator(".next-step .error").wait_for()
+    assert page.locator(".bar .error").count() == 0
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.locator(".bar .error").wait_for()
+    assert page.locator(".next-step .error").count() == 0
+    after = boxes(page, ".bar button")
+    assert [box[::2] for box in after] == [box[::2] for box in buttons] and after[0][1] == after[1][1]
+
+
+@pytest.mark.parametrize("width", [360, 390, 740])
+def test_bar_buttons_stay_in_place_while_editing_a_queued_task(tossup, width):
+    tossup.add("Ready", "One")
+    page = tossup.open(width=width)
+    page.locator("#toggle").click()
+    page.locator("#next .card").click()
+    page.locator("#description").wait_for()
+    page.wait_for_timeout(400)
+    where = lambda: (boxes(page, ".bar"), boxes(page, ".bar .danger"), boxes(page, ".bar .primary"))
+    before = where()
+    page.locator("#description").fill("Changed")
+    assert where() == before and before[2][0][2] == width - 15 - 27
+
+
+def test_lifted_card_narrows_only_over_the_queue(tossup):
+    tossup.add("Backlog", *"ABCD")
+    page = tossup.open()
+    width = page.locator("#cards .card").first.bounding_box()["width"]
+    held = lambda: page.locator(".floating").bounding_box()
+    tossup.lift("#cards .card")
+    assert held()["width"] == pytest.approx(width, abs=1)
+    tossup.reach_queue()
+    page.mouse.move(1200, 500, steps=4)
+    page.wait_for_timeout(400)
+    box = held()
+    assert box["width"] == pytest.approx(page.locator("#next").evaluate("list => list.clientWidth"), abs=1)
+    assert box["x"] <= 1200 <= box["x"] + box["width"]
+    page.mouse.move(400, 250, steps=8)
+    page.wait_for_timeout(700)
+    assert held()["width"] == pytest.approx(width, abs=1)
+    page.keyboard.press("Escape")
+    page.mouse.up()
+
+
+def test_lifted_card_keeps_its_size_on_a_phone(tossup):
+    tossup.add("Backlog", "A", "B")
+    page = tossup.open(width=390)
+    width = page.locator("#cards .card").first.bounding_box()["width"]
+    tossup.lift("#cards .card")
+    assert page.locator(".floating").bounding_box()["width"] == pytest.approx(width, abs=1)
+    page.keyboard.press("Escape")
+    page.mouse.up()
+
+
+def test_open_queue_leaves_cards_room(tossup):
+    tossup.add("Backlog", *"ABCD")
+    tossup.add("Stuck", "Stuck")
+    page = tossup.open(width=1016)
+    page.locator("#toggle").click()
+    page.wait_for_timeout(500)
+    assert page.locator("#cards .card").first.bounding_box()["width"] > 270
+    assert page.locator("#waiting .card").first.bounding_box()["width"] > 180
+
+
+def test_header_stays_put_when_the_connection_drops(tossup):
+    tossup.add("Ready", "One")
+    page = tossup.open()
+    before = boxes(page, "header button")
+    page.route("**/api*", lambda route: route.abort())
+    page.get_by_role("button", name="Offline").wait_for()
+    assert boxes(page, "header button") == before
+
+
+def test_task_that_fails_to_load_keeps_the_page_margin(tossup):
+    tossup.add("Backlog", "One")
+    page = tossup.open()
+    page.route("**/api*", lambda route: route.fulfill(status=400, json="Broken")
+               if "History" in (route.request.post_data or "") else route.continue_())
+    page.locator("#cards .card").click()
+    page.locator("#task .error").wait_for()
+    assert page.locator("#task .error").bounding_box()["x"] == 27
+
+
+def test_details_start_below_the_question(tossup):
+    tossup.add("Review", "One")
+    page = tossup.open()
+    page.locator("#waiting .card").click()
+    page.get_by_role("button", name="Send back…").click()
+    page.wait_for_timeout(200)
+    assert boxes(page, ".page")[0][1] == boxes(page, ".decision")[0][3]
+
+
+def details_end(page):
+    """Where the details end, before their scrollbar."""
+    return page.evaluate("""() => {
+        const all = [document.querySelector(".body"), document.querySelector(".page")];
+        return Math.min(...all.map(item => item.getBoundingClientRect().left + item.clientWidth));
+    }""")
+
+
+def scroll_task(page, y):
+    """Scroll a task's details, whatever holds them at this width, and say how far they went."""
+    return page.evaluate("""y => {
+        const all = [document.scrollingElement, document.querySelector(".page"), document.querySelector(".body")];
+        all.forEach(item => item.scrollTop = y);
+        return Math.max(...all.map(item => item.scrollTop));
+    }""", y)
+
+
+def long_history(tossup, task, count=30):
+    for n in range(count):
+        tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,?,?)", task, time.time(), "worker", f"Note Entry {n}")
+
+
+def in_view(page, text):
+    return page.locator("#log blockquote").filter(has_text=text).evaluate("""quote => {
+        const log = document.querySelector("#log").getBoundingClientRect(), box = quote.getBoundingClientRect();
+        return box.top >= log.top - 1 && box.bottom <= log.bottom + 1;
+    }""")
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_history_opens_at_the_latest_and_keeps_your_place(tossup, width):
+    task, other = tossup.add("Stuck", "One", "Two")
+    long_history(tossup, task)
+    long_history(tossup, other)
+    page = tossup.open(width=width)
+    page.locator("#waiting .card").first.click()
+    page.locator("#log").wait_for()
+    assert in_view(page, "Entry 29")
+    # At the end, a new entry comes into view.
+    tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'worker','Note Fresh')", task, time.time())
+    page.locator("#log blockquote", has_text="Fresh").wait_for()
+    assert in_view(page, "Fresh")
+    # Further back, what is being read stays where it is.
+    page.locator("#log").evaluate("log => log.scrollTop = -900")
+    reading = page.locator("#log blockquote").filter(has_text="Entry 12")
+    before = reading.bounding_box()["y"]
+    tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'worker','Note Newest')", task, time.time())
+    page.locator("#log blockquote", has_text="Newest").wait_for()
+    assert reading.bounding_box()["y"] == pytest.approx(before, abs=1) and not in_view(page, "Newest")
+    # Another task starts at its own end.
+    page.keyboard.press("Escape")
+    page.locator("#waiting .card").nth(1).click()
+    page.locator("#log").wait_for()
+    assert in_view(page, "Entry 29")
+
+
+@pytest.mark.parametrize("width", [390, 1000, 1130, 1440])
+def test_history_is_beside_the_details_where_it_fits(tossup, width):
+    task, = tossup.add("Review", "One")
+    long_history(tossup, task)
+    page = tossup.open(width=width)
+    page.locator("#waiting .card").click()
+    page.locator("#log").wait_for()
+    page.wait_for_timeout(200)
+    (left, top, right, bottom), = boxes(page, ".history")
+    details, = boxes(page, ".body")
+    client = width - 15
+    assert page.evaluate("document.documentElement.scrollWidth") <= width
+    if width < 1100:
+        assert (left, right) == (27, client - 27) and top >= details[3]
+        return
+    bar, = boxes(page, ".bar")
+    assert (top, right, bottom) == (bar[3], width, 900) and details[2] == left
+    # Both scrollbars start right under the bar.
+    assert details[1] == boxes(page, "#log")[0][1] == bar[3]
+    # A taller question in the bar shortens it.
+    page.get_by_role("button", name="Send back…").click()
+    page.wait_for_timeout(200)
+    assert boxes(page, ".history")[0][1::2] == [boxes(page, ".decision")[0][3], 900] and in_view(page, "Entry 29")
+    page.keyboard.press("Escape")
+    page.locator("#toggle").click()
+    page.wait_for_timeout(500)
+    assert boxes(page, ".history")[0][1] >= boxes(page, ".body")[0][3]
+
+
+@pytest.mark.parametrize("width", [390, 1000, 1440])
+def test_done_and_backlog_have_the_same_padding(tossup, width):
+    tossup.add("Backlog", "One")
+    tossup.add("Done", "Two")
+    page = tossup.open(width=width)
+
+    def text(selector):
+        return page.locator(selector).first.evaluate("""item => {
+            const row = item.closest(".card, .finished") ?? item;
+            const range = document.createRange();
+            range.selectNodeContents(item);
+            const box = range.getBoundingClientRect();
+            return [box.left, box.top + box.height / 2, row.getBoundingClientRect().right - box.right];
+        }""")
+
+    padding = lambda: page.locator("#cards").evaluate("item => getComputedStyle(item).padding")
+    title, number, around = text("#cards .card .name"), text("#cards .card .number"), padding()
+    page.get_by_role("button", name="Done").click()
+    page.locator(".timeline").wait_for()
+    assert padding() == around
+    assert text(".timeline h3")[:2] == pytest.approx(title[:2], abs=1)
+    assert text(".finished .number")[2] == pytest.approx(number[2], abs=1)
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_new_task_can_go_straight_to_the_queue(tossup, width):
+    first, *_ = tossup.add("Ready", *["Already waiting"] * 15)
+    page = tossup.open(width=width)
+    page.get_by_role("button", name="New task").click()
+    add = page.get_by_role("button", name="Add to queue", exact=True)
+    assert add.is_disabled()
+    page.locator("#title").fill("Do this next")
+    page.locator("#description").fill("Exactly this")
+    assert add.inner_text() == "Add to queue"
+    add.click()
+    page.locator("#task").wait_for(state="hidden")
+    waiting = tossup.order("Ready")
+    assert waiting[0] == first and len(waiting) == 16 and not tossup.order("Backlog")
+    assert tossup.sql("SELECT title,brief FROM tasks WHERE id=?", waiting[-1])[0][:] == ("Do this next", "Exactly this")
+    # The queue opens and shows it.
+    page.wait_for_timeout(500)
+    assert page.locator("#toggle").get_attribute("aria-expanded") == "true"
+    card = page.locator("#next .card", has_text="Do this next").bounding_box()
+    assert 66 <= card["y"] and card["y"] + card["height"] <= page.viewport_size["height"] and card["x"] + card["width"] <= width
+
+
+@pytest.mark.parametrize("width", [390, 860, 1440])
+def test_video_never_covers_its_buttons(tossup, width):
+    task, = tossup.add("Review", "One")
+    folder = Path(tossup.board.c.database).parent / "attachments"
+    folder.mkdir(exist_ok=True)
+    marks = [f"{second} Moment {second}" for second in range(30)]
+    for name in ("First.webm", "Second.webm"):
+        (folder / name).write_bytes(b"")
+        tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'attachment',?)", task, time.time(),
+                   json.dumps({"name": name, "file": name, "marks": marks}))
+    page = tossup.open(width=width, height=600)
+    page.locator("#waiting .card").click()
+    page.locator(".mark").first.wait_for()
+    assert page.locator("video").count() == 1
+    for scroll in range(0, 2000, 100):
+        scroll_task(page, scroll)
+        video, = boxes(page, ".viewer")
+        assert all(box[1] >= video[3] for box in boxes(page, ".clip"))
+    # A timestamp brings the video back into view.
+    page.locator(".mark").last.click()
+    page.wait_for_timeout(100)
+    video, = boxes(page, ".viewer")
+    assert video[1] >= boxes(page, "header")[0][3] and video[3] <= 600
+
+
+@pytest.mark.parametrize("width", [800, 1300, 1900])
+def test_task_and_history_scroll_separately(tossup, width):
+    task, _ = tossup.add("Stuck", "One", "Two")
+    tossup.sql("UPDATE tasks SET brief=? WHERE id=?", "A line\n" * 80, task)
+    long_history(tossup, task)
+    page = tossup.open(width=width)
+    page.locator("#waiting .card", has=page.get_by_text("One", exact=True)).click()
+    page.locator("#log").wait_for()
+    # The window has nothing to scroll.
+    assert page.evaluate("[document.scrollingElement.scrollHeight - innerHeight, getComputedStyle(document.documentElement).overflowY]") == [0, "hidden"]
+    page.keyboard.press("PageDown")
+    page.wait_for_timeout(400)
+    details = ".body" if width > 1100 else ".page"
+    place = page.locator(details).evaluate("item => item.scrollTop")
+    assert place > 200 and page.locator("#log").evaluate("log => log.scrollTop") == 0
+    # News keeps it there. Closing the task gives the window its scrollbar back.
+    tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'worker','Note Fresh')", task, time.time())
+    page.locator("#log blockquote", has_text="Fresh").wait_for()
+    assert page.locator(details).evaluate("item => item.scrollTop") == place
+    page.keyboard.press("Escape")
+    page.locator("#task").wait_for(state="hidden")
+    assert page.evaluate("getComputedStyle(document.documentElement).overflowY") == "scroll"
+
+
+def test_opening_a_task_beside_the_queue_slides_nothing(tossup):
+    tossup.add("Done", "One")
+    page = tossup.open()
+    page.get_by_role("button", name="Done").click()
+    page.locator("#toggle").click()
+    page.wait_for_timeout(500)
+    # Every place the page's edge is drawn at in the half second after a click.
+    places = lambda selector: page.evaluate("""async selector => {
+        const seen = new Set(), start = performance.now();
+        document.querySelector(selector).click();
+        while (performance.now() - start < 500) {
+            await new Promise(requestAnimationFrame);
+            seen.add(Math.round(document.querySelector("main").getBoundingClientRect().right));
+        }
+        return [...seen];
+    }""", selector)
+    assert places(".finished") == places("nav button:last-child") == [1440 - 15 - 400]
+    page.locator(".finished").click()
+    page.locator("#task h2").wait_for()
+    # The queue still slides.
+    assert len(places("#toggle")) > 5 and len(places("#toggle")) > 5
+
+
+@pytest.mark.parametrize("width", [390, 860, 1440])
+def test_name_and_number_stay_in_view(tossup, width):
+    task, = tossup.add("Done", "A name long enough to need a second line at some of these widths, though not at all of them")
+    tossup.sql("UPDATE tasks SET brief=? WHERE id=?", "A line\n" * 120, task)
+    folder = Path(tossup.board.c.database).parent / "attachments"
+    folder.mkdir(exist_ok=True)
+    (folder / "Clip.webm").write_bytes(b"")
+    tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'attachment',?)", task, time.time(),
+               json.dumps({"name": "Clip.webm", "file": "Clip.webm", "marks": ["1 Start"]}))
+    page = tossup.open(width=width)
+    page.get_by_role("button", name="Done").click()
+    page.locator(".finished").click()
+    page.locator(".recordings").wait_for()
+    (_, top, _, _), = boxes(page, ".top h2")
+    # In its usual place, clear of what follows.
+    assert top == boxes(page, ".page")[0][1] + 22 and boxes(page, ".columns h3")[0][1] >= boxes(page, ".top h2")[0][3]
+    assert scroll_task(page, 700) == 700
+    after, = boxes(page, ".top h2")
+    if width <= 700:
+        assert after[1] < 0
+        return
+    assert after[1] == top == boxes(page, ".top .number")[0][1]
+    # The name is what is drawn there, and a video kept beside the text stays below it.
+    assert page.evaluate("([x, y]) => !!document.elementFromPoint(x, y).closest('.top')", [after[0] + 5, after[1] + 5])
+    # Nothing shows above it.
+    assert boxes(page, ".top")[0][1] == boxes(page, ".page")[0][1]
+    if width == 1440:
+        assert boxes(page, ".recordings")[0][1] >= boxes(page, ".top")[0][3]

@@ -12,8 +12,8 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from tossup.cli import Coordinator, Refused, antigravity, guard, hook, load, server
-from tossup.projects import Projects, git
+from tossup.cli import Coordinator, Refused, antigravity, hook, load, server
+from tossup.projects import git
 from tossup.workers import Factory, hooks
 
 
@@ -202,19 +202,18 @@ def test_session_end_keeps_an_open_call(tmp_path):
     assert {"Stop", "SessionEnd"} <= hooks("codex", dict(servers={}), "home").keys()
 
 
-@pytest.mark.parametrize("untrusted", [None, "tools", "shell"])
+@pytest.mark.parametrize("untrusted", [False, True])
 def test_codex_worker_needs_every_tool_hook(tmp_path, untrusted):
     c = Coordinator(tmp_path / "db", {"app": "device"})
-    settings = dict(servers=c.servers, shell_deny=[dict(pattern="x", message="y")])
+    settings = dict(servers=c.servers)
     listed = []
     for event, groups in hooks("codex", settings, tmp_path).items():
         for group in groups:
-            kind = "shell" if "Bash" in group.get("matcher", "") else "tools"
             listed.append(
                 dict(
                     eventName=event[0].lower() + event[1:],
                     enabled=True,
-                    trustStatus="untrusted" if kind == untrusted else "trusted",
+                    trustStatus="untrusted" if untrusted else "trusted",
                     command=group["hooks"][0]["command"],
                     matcher=group.get("matcher"),
                 )
@@ -231,59 +230,18 @@ def test_codex_worker_needs_every_tool_hook(tmp_path, untrusted):
     assert ("thread/start" in client.stdin.getvalue()) == (not untrusted)
 
 
-def test_shell_rules():
-    rule = dict(pattern=r"Editor\.exe", message="Use the tool", unless=r"tasklist\b.*")
-    settings = dict(servers={}, shell_deny=[rule])
-    for command in ("start editor.exe", ["start", "Editor.exe"]):
-        assert guard(settings, dict(tool_input=dict(command=command))) == "Use the tool"
-    assert guard(settings, dict(tool_input=dict(cmd="Editor.exe")))
-    assert not guard(
-        settings, dict(tool_input=dict(command="tasklist | find 'Editor.exe'"))
-    )
-    assert not guard(settings, dict(tool_input=dict(command="git status")))
-    assert len(hooks("claude", settings, "home")["PreToolUse"]) == 2
-    assert len(hooks("claude", dict(servers={}), "home")["PreToolUse"]) == 1
-
-
 def test_antigravity_answers():
-    rule = dict(pattern="Editor", message="Use the tool")
-    settings = dict(servers={"Blender": "blender"}, shell_deny=[rule])
+    settings = dict(servers={"Blender": "blender"})
 
     def ask(name, **args):
         call = dict(toolCall=dict(name=name, args=args))
         return antigravity(settings, call)["decision"]
 
     assert ask("run_command", CommandLine="git status") == "allow"
-    assert ask("run_command", CommandLine="Editor.exe") == "deny"
-    assert ask("run_command") == "deny"
     assert ask("call_mcp_tool", ServerName="blender", ToolName="x") == "deny"
     assert ask("mcp__Blender__x") == "deny"
     assert ask("call_mcp_tool", ServerName="other", ToolName="x") == "allow"
     assert antigravity(settings, dict(toolCall=None))["decision"] == "deny"
-
-
-def test_shell_rules_only_cover_projects(tmp_path, project):
-    p, root = project
-    home = root.parent
-    rule = dict(pattern="Editor", message="Use the tool")
-    (home / "settings.json").write_text(json.dumps(dict(servers={}, shell_deny=[rule])))
-    load(home)
-
-    def run(folder):
-        event = dict(hook_event_name="PreToolUse", tool_name="Bash", cwd=str(folder))
-        event["tool_input"] = dict(command="Editor.exe")
-        return subprocess.run(
-            [sys.executable, "-m", "tossup.cli", "hook", str(home)],
-            input=json.dumps(event),
-            capture_output=True,
-            text=True,
-        )
-
-    Projects(load(home)).register("other", root)
-    outside = home / "outside"
-    outside.mkdir()
-    assert run(root).returncode == 2 and "Use the tool" in run(root).stderr
-    assert run(outside).returncode == 0
 
 
 def test_unreported_call_is_refused(tmp_path):
