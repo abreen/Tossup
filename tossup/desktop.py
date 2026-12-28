@@ -13,6 +13,7 @@ from starlette.routing import Route
 
 from .board import COLUMNS, EVIDENCE, Board
 from .core import Refused
+from .tray import Operator, board_icon, reserve
 from .workers import Factory
 
 
@@ -50,7 +51,7 @@ def web(factory, key):
             permissions=permissions,
             usage=usage,
             projects=b.projects.list(),
-            queue=c.status(),
+            queue=c.status(tickets=True),
             servers=c.servers,
             closable=[k for k, v in c.apps.items() if hasattr(v, "close")],
             paused=factory.paused,
@@ -103,25 +104,20 @@ def web(factory, key):
             b.answer(**data)
         elif op == "Pause":
             factory.paused = data["paused"]
+        elif op == "Cancel":
+            c.cancel(**data)
         elif op == "Release":
-            c.release(data["session"])
+            c.release(data["session"], expected=data.get("ticket"))
         elif op == "Recover":
             b.recover(data["session"])
         elif op == "Reserve":
-            targets = data["targets"]
-            if not data.get("pid"):
-                for name, target in list(targets.items()):
-                    app = c.apps.get(name)
-                    if hasattr(app, "requirements") and target is not None:
-                        for other in app.requirements(
-                            Path(data["root"]).resolve(), target
-                        ):
-                            targets.setdefault(other, None)
-            return c.acquire(
-                "operator", data["root"], targets, adopt_pid=data.get("pid")
-            )
+            return reserve(c, **data)
         elif op == "Close":
-            c.release("operator", close=data["name"])
+            name = data["name"]
+            session = data.get("session", "operator")
+            if session not in ("operator", "operator:" + name):
+                raise Refused("Only close your own application")
+            c.release(session, close=name, expected=data.get("ticket"))
         elif op == "Archive":
             b.projects.archive(**data)
         elif op == "Register":
@@ -158,11 +154,11 @@ def web(factory, key):
 def desktop(home, c, settings):
     import pystray
     import uvicorn
-    from PIL import Image, ImageDraw
 
     port = settings.get("port", 18767)
     key = secrets.token_urlsafe()
     factory = Factory(Board(c), settings)
+    operator = Operator(factory)
     server = uvicorn.Server(
         uvicorn.Config(
             web(factory, key),
@@ -177,35 +173,27 @@ def desktop(home, c, settings):
         webbrowser.open(f"http://127.0.0.1:{port}/#{key}")
 
     def quit_app(icon):
-        if factory.active:
+        if factory.active or operator.jobs - {"discover"}:
             factory.paused = True
-            icon.notify("Finish or stop running workers before quitting")
+            icon.notify("Finish active work before quitting")
             return
         server.should_exit = True
         icon.stop()
 
-    def toggle():
-        factory.paused = not factory.paused
-
-    def menu():
-        yield pystray.MenuItem("Open board", show, default=True)
-        yield pystray.MenuItem(
-            "Resume factory" if factory.paused else "Pause factory", toggle
-        )
-        for r in c.status():
-            yield pystray.MenuItem(
-                f"{r['phase']} · {', '.join(r['targets'])} · {r['session'][:8]}", show
-            )
-        yield pystray.MenuItem("Quit", quit_app)
-
-    image = Image.new("RGBA", (64, 64), "#183237")
-    pen = ImageDraw.Draw(image)
-    pen.line([(12, 17), (52, 17)], fill="#90e4c5", width=10)
-    pen.line([(32, 17), (32, 53)], fill="#90e4c5", width=10)
-    icon = pystray.Icon("Tossup", image, "Tossup", pystray.Menu(menu))
+    icon = pystray.Icon(
+        "Tossup",
+        board_icon(),
+        "Tossup",
+        pystray.Menu(lambda: operator.items(show, quit_app)),
+    )
 
     def pump():
+        next_refresh = 0
         while not server.should_exit:
+            if time.monotonic() >= next_refresh:
+                operator.background(operator.refresh, "discover")
+                next_refresh = time.monotonic() + 15
+            operator.pump()
             factory.pump()
             icon.update_menu()
             time.sleep(2)

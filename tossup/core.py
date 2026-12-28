@@ -40,20 +40,25 @@ class Coordinator:
         finally:
             db.close()
 
-    def status(self):
+    def status(self, *, tickets=False):
         with self.transaction() as db:
             return [
                 dict(r, targets=json.loads(r["targets"]))
                 for r in db.execute(
-                    "SELECT session,root,targets,phase,reason, (SELECT count(*) FROM calls c WHERE c.session=requests.session) AS active FROM requests ORDER BY rowid"
+                    "SELECT "
+                    + ("ticket," if tickets else "")
+                    + "session,root,targets,phase,reason, (SELECT count(*) FROM calls c WHERE c.session=requests.session) AS active FROM requests ORDER BY rowid"
                 )
             ]
 
-    def acquire(self, session, root, targets, wait=0, *, adopt_pid=None):
+    def acquire(self, session, root, targets, wait=0, *, adopt_pid=None, temporary=()):
         root = str(Path(root).resolve(strict=True))
         if not session or not targets or set(targets) - set(self.servers.values()):
             raise Refused("Specify a session and registered resources")
-        if adopt_pid is not None and (len(targets) != 1 or session != "operator"):
+        if adopt_pid is not None and (
+            len(targets) != 1
+            or session not in ("operator", "operator:" + next(iter(targets)))
+        ):
             raise Refused("Only the operator may adopt one process")
         for resource, target in targets.items():
             app = self.apps.get(resource)
@@ -77,6 +82,13 @@ class Coordinator:
             ticket = db.execute(
                 "SELECT ticket FROM requests WHERE session=?", (session,)
             ).fetchone()[0]
+        return self.advance(ticket, session, root, encoded, until, adopt_pid, temporary)
+
+    def advance(
+        self, ticket, session, root, encoded, until=0, adopt_pid=None, temporary=()
+    ):
+        """Continue only the original queue entry. A cancellation cannot enqueue it again."""
+        targets = json.loads(encoded)
         while True:
             with self.transaction() as db:
                 blocked = False
@@ -108,7 +120,10 @@ class Coordinator:
             if time.monotonic() >= until:
                 return "queued"
             time.sleep(0.15)
-        with self.protect(ticket, "owned"):
+        retained = {
+            k: v for k, v in targets.items() if k not in temporary or v is not None
+        }
+        with self.protect(ticket, "owned", retained if temporary else None):
             for name, target in targets.items():
                 if name in self.apps and target is not None:
                     if adopt_pid is not None:
@@ -182,17 +197,37 @@ class Coordinator:
             raise Refused("Outstanding operation. Check completion before recovery")
 
     @contextmanager
-    def operation(self, session, resource, *companions, drop=()):
+    def operation(
+        self, session, resource, *companions, drop=(), temporary=(), expected=None
+    ):
         with self.transaction() as db:
             root, targets, ticket = self.owner(db, session)
+            if expected is not None and expected != ticket:
+                raise Refused("Reservation changed. Check Status")
             self.idle(db, session)
             if (
                 not {resource, *companions} <= targets.keys()
                 or targets[resource] is None
             ):
                 raise Refused(f"Acquire {resource} together with {companions}")
+            extra = set(temporary) - targets.keys()
+            if extra:
+                if extra - set(self.servers.values()) or any(
+                    extra & json.loads(r[0]).keys()
+                    for r in db.execute("SELECT targets FROM requests")
+                ):
+                    raise Refused(
+                        "A required resource is busy or queued. Try again when free"
+                    )
+                db.execute(
+                    "UPDATE requests SET targets=? WHERE ticket=?",
+                    (
+                        json.dumps(targets | dict.fromkeys(extra), sort_keys=True),
+                        ticket,
+                    ),
+                )
             self.phase(db, ticket, "busy")
-        with self.protect(ticket, "owned", targets if drop else None):
+        with self.protect(ticket, "owned", targets if drop or extra else None):
             if resource in self.apps:
                 self.apps[resource].verify(root, targets[resource])
             yield root, targets[resource]
@@ -200,8 +235,24 @@ class Coordinator:
                 if targets.get(name) is None:
                     targets.pop(name, None)
 
-    def release(self, session, close=None):
+    def cancel(self, session, ticket):
         with self.transaction() as db:
+            if not db.execute(
+                "DELETE FROM requests WHERE session=? AND ticket=? AND phase='queued'",
+                (session, ticket),
+            ).rowcount:
+                raise Refused("Request has already changed. Check Status")
+
+    def release(self, session, close=None, *, expected=None):
+        with self.transaction() as db:
+            if (
+                expected is not None
+                and not db.execute(
+                    "SELECT 1 FROM requests WHERE session=? AND ticket=? AND phase='owned'",
+                    (session, expected),
+                ).fetchone()
+            ):
+                raise Refused("Reservation changed. Check Status")
             if close is not None:
                 _, held, _ = self.owner(db, session)
                 if held.get(close) is None:

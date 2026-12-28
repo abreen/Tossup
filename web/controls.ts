@@ -79,12 +79,16 @@ export function controls(state, call, act) {
           .filter(Boolean)
           .join(" · "),
       );
-      if (["queued", "owned"].includes(r.phase))
-        button(row, r.phase === "queued" ? "Cancel" : "Release", () =>
-          call("Release", { session }),
+      if (r.phase === "queued")
+        button(row, "Cancel", () =>
+          call("Cancel", { session, ticket: r.ticket }),
         );
-      if (session === "operator") {
-        if (r.phase === "queued")
+      if (r.phase === "owned")
+        button(row, "Release", () =>
+          call("Release", { session, ticket: r.ticket }),
+        );
+      if (session === "operator" || session.startsWith("operator:")) {
+        if (r.phase === "queued" && session === "operator")
           button(row, "Try now", () =>
             call("Reserve", { root: r.root, targets: r.targets }),
           );
@@ -92,7 +96,7 @@ export function controls(state, call, act) {
           for (const name of data.closable)
             if (r.targets[name] != null)
               button(row, "Save and close " + name, () =>
-                call("Close", { name }),
+                call("Close", { name, session, ticket: r.ticket }),
               );
       }
       button(row, "Recover", async () => {

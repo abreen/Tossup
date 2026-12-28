@@ -21,6 +21,8 @@ Open the board from the tray. Choose Manage for projects, reservations, recovery
 
 Register a primary Git worktree there or use `& $tool register NAME PATH .bin`. The optional extensions select files requiring checkout. Use `archive NAME` and `restore NAME` to pause or resume a project. The optional `staged` command checks the staged set from a checkout root. Setup installs no Git or agent hooks.
 
+The tray shows Status, application menus supplied by local integrations, and Factory controls. Open for myself waits in the same queue as agents. Cancel request withdraws a pending request. Release to agents saves and frees just that application. Default model persists in the local profile and leaves account enablement and usage limits unchanged.
+
 For startup use `.\startup.ps1 -ProfilePath $env:TOSSUP_HOME`. Supply `-Remove` to undo it. The shortcut points to this checkout. Keep the virtual environment in place.
 
 ## Clients
