@@ -20,10 +20,10 @@
 
 ## Not yet proven
 
-- The Claude and Codex desktop apps through a full reserve, use and release
+- The Claude, Codex and Antigravity desktop apps through a full reserve, use and release
 - Factory workers on real tasks, including account limits and recordings
 - Commits by Claude workers
-- Antigravity with a live model, with subagents, or in its app and IDE
+- Antigravity with subagents, or in its IDE
 - The Godot, Inkscape and Minecraft servers in [Setup](SETUP.md#other-apps). Any app with an MCP server should work the same way
 - Blender from the Microsoft Store
 - Server names with spaces, dots or colons in a live client
