@@ -1,7 +1,10 @@
+import subprocess
+import sys
 import time
 
 import pytest
 
+from tossup import board, workers
 from tossup.board import Board
 from tossup.core import Refused
 from tossup.projects import git
@@ -86,6 +89,63 @@ def test_discard_built_task(project):
     assert not tree.exists() and not b.tasks() and not p.c.status()
     assert git(root, "show", branch + ":one.bin") == "one"
     assert p.assets(root, "claim", ["one.bin"])
+
+
+def test_discard_keeps_its_task_from_resuming(project, monkeypatch):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    run, tried = board.git, []
+
+    def git_during_discard(folder, *args):
+        if args[:2] == ("worktree", "remove"):
+            with pytest.raises(Refused, match="discarded"):
+                b.change(i, "Resume")
+            tried.append(1)
+        return run(folder, *args)
+
+    monkeypatch.setattr(board, "git", git_during_discard)
+    b.discard(i, b.discard(i))
+    assert tried and not tree.exists() and not b.tasks()
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_worker_with_an_open_call(project, monkeypatch, stopped):
+    """Stopping a client does not stop the application. Finishing proves its calls returned."""
+    p, _ = project
+    b = Board(p.c)
+    settings = dict(
+        servers=p.c.servers,
+        models={"demo": dict(agent="claude", enabled=True)},
+        running=1,
+    )
+    b.change(b.add("lab", "Work", model="demo"), "Ready")
+    popen = subprocess.Popen
+    code = "import json,sys,time; sys.stdin.read(); time.sleep(%d)" % (30 * stopped)
+    code += "; print(json.dumps(dict(type='result',subtype='success')))"
+
+    def client(args, **options):
+        if args[0] != "claude":
+            return popen(args, **options)
+        env = options["env"]
+        session, tree = env["TOSSUP_SESSION"], env["TOSSUP_ROOT"]
+        p.c.acquire(session, tree, {"device": ""})
+        p.c.begin(session, "app", "edit", tree)
+        return popen([sys.executable, "-c", code], **options)
+
+    monkeypatch.setattr(workers.subprocess, "Popen", client)
+    f = workers.Factory(b, settings)
+    f.paused = False
+    f.pump()
+    until = time.monotonic() + 20
+    while f.active and time.monotonic() < until:
+        if stopped and f.running:
+            f.stop(b.tasks()[0]["id"])
+        time.sleep(0.05)
+    assert not f.active
+    assert [r["active"] for r in p.c.status()] == [1] * stopped
+    other = p.c.acquire("other", project[1], {"device": ""})
+    assert other == ("queued" if stopped else "owned")
 
 
 def test_merge_beside_untracked_files(project):

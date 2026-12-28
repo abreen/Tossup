@@ -112,6 +112,14 @@ CREATE TABLE IF NOT EXISTS usage_windows(
         with self.c.transaction() as db:
             r = self.get(db, task)
             stage = r["stage"]
+            if (
+                action != "Note"
+                and db.execute(
+                    "SELECT 1 FROM requests WHERE phase='switching' AND root=?",
+                    (r["tree"],),
+                ).fetchone()
+            ):
+                raise Refused("This task is being discarded")
             if action in ("Ready", "Backlog", "Edit", "Delete", "Top", "Place"):
                 self.get(db, task, ["Ready", "Backlog"])
                 if action == "Delete":

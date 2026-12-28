@@ -40,7 +40,7 @@ def hooks(client, settings, home):
     # Codex allows a session end hook three seconds. The release continues without it.
     end = dict(run[0], timeout=3) if client == "codex" else run[0]
     result["SessionEnd"] = [dict(hooks=[end])]
-    result["SubagentStop"] = [dict(hooks=run)]
+    result["Stop"] = result["SubagentStop"] = [dict(hooks=run)]
     return result
 
 
@@ -337,10 +337,11 @@ class Factory:
                         self.claude(p, t)
                     if p.wait(timeout=20):
                         raise Refused("Client exited with an error")
+                    # It finished its turn. A stopped client can leave an application working.
+                    self.board.c.settle(run)
                 finally:
                     self.running.pop(t["id"], None)
                     kill(p, self.board.c.apps.values())
-                    self.board.c.settle(run)
         except Exception as exc:
             error = str(exc)
         try:
@@ -475,20 +476,26 @@ class Factory:
                     send(id=2, method="hooks/list", params=dict(cwds=[t["tree"]]))
                 if i == 2:
                     home = Path(self.board.c.database).parent
-                    expected = hooks("codex", self.settings, home)["PreToolUse"][0]
+                    expected = hooks("codex", self.settings, home)
+                    needed = {
+                        (name, group["matcher"], group["hooks"][0]["command"])
+                        for name, event in (
+                            ("preToolUse", "PreToolUse"),
+                            ("postToolUse", "PostToolUse"),
+                        )
+                        for group in expected[event]
+                    }
                     trusted = {
-                        h.get("eventName")
+                        (h.get("eventName"), h.get("matcher"), h.get("command"))
                         for row in result["data"]
                         for h in row["hooks"]
                         if h.get("enabled")
                         and h.get("trustStatus") in ("trusted", "managed")
-                        and h.get("command") == expected["hooks"][0]["command"]
-                        and h.get("matcher") == expected["matcher"]
                         and not h.get("async")
                     }
-                    if not {"preToolUse", "postToolUse"} <= trusted:
+                    if not needed <= trusted:
                         raise Refused(
-                            "Review both Tossup hooks under /hooks before unattended use"
+                            "Review the Tossup hooks under /hooks before unattended use"
                         )
                     params = dict(
                         cwd=t["tree"],

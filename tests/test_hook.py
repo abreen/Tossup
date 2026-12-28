@@ -1,9 +1,11 @@
 import asyncio
+import io
 import json
 import subprocess
 import sys
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
@@ -11,7 +13,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from tossup.cli import Coordinator, Refused, antigravity, guard, hook, load, server
 from tossup.projects import Projects, git
-from tossup.workers import hooks
+from tossup.workers import Factory, hooks
 
 
 def test_hook(tmp_path):
@@ -102,6 +104,58 @@ def test_calls_without_completion(tmp_path):
         c.release("s")
     event("SubagentStop", agent_id="helper")
     c.release("s")
+
+
+def test_session_end_keeps_an_open_call(tmp_path):
+    """Only a finished turn proves that its calls returned. Closing the client does not."""
+    (tmp_path / "settings.json").write_text(json.dumps({"servers": {"app": "device"}}))
+    c = load(tmp_path)
+
+    def send(name, **extra):
+        e = dict(session_id="s", cwd=str(tmp_path), hook_event_name=name, **extra)
+        hook(c, e)
+
+    def end():
+        args = [sys.executable, "-m", "tossup.cli", "end", str(tmp_path), "s"]
+        subprocess.run(args, capture_output=True)
+        return c.status()
+
+    call = dict(tool_name="mcp__app__edit", tool_use_id="1")
+    c.acquire("s", tmp_path, {"device": ""})
+    send("PreToolUse", **call)
+    assert end()[0]["active"] == 1
+    send("Stop")
+    assert not end()
+    assert {"Stop", "SessionEnd"} <= hooks("codex", dict(servers={}), "home").keys()
+
+
+@pytest.mark.parametrize("untrusted", [None, "tools", "shell"])
+def test_codex_worker_needs_every_tool_hook(tmp_path, untrusted):
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    settings = dict(servers=c.servers, shell_deny=[dict(pattern="x", message="y")])
+    listed = []
+    for event, groups in hooks("codex", settings, tmp_path).items():
+        for group in groups:
+            kind = "shell" if "Bash" in group.get("matcher", "") else "tools"
+            listed.append(
+                dict(
+                    eventName=event[0].lower() + event[1:],
+                    enabled=True,
+                    trustStatus="untrusted" if kind == untrusted else "trusted",
+                    command=group["hooks"][0]["command"],
+                    matcher=group.get("matcher"),
+                )
+            )
+    replies = [
+        dict(id=1, result={}),
+        dict(id=2, result=dict(data=[dict(hooks=listed)])),
+    ]
+    client = SimpleNamespace(stdin=io.StringIO(), stdout=map(json.dumps, replies))
+    task = dict(tree=str(tmp_path), conversation="", run="r", id=1)
+    reason = "/hooks" if untrusted else "interrupted"
+    with pytest.raises(Refused, match=reason):
+        Factory(SimpleNamespace(c=c), settings).codex(client, task, {}, "work")
+    assert ("thread/start" in client.stdin.getvalue()) == (not untrusted)
 
 
 def test_shell_rules():

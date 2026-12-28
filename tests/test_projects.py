@@ -72,6 +72,17 @@ def test_deleted_worktree_frees_its_claims(project):
     p.assets(root, "claim", ["one.bin"])
 
 
+def test_moved_worktree_keeps_its_claims(project):
+    p, root = project
+    tree, moved = root.parent / "work", root.parent / "moved"
+    git(root, "worktree", "add", "-b", "work", str(tree))
+    p.assets(tree, "claim", ["one.bin"])
+    git(root, "worktree", "move", str(tree), str(moved))
+    with pytest.raises(Refused, match="held"):
+        p.assets(root, "claim", ["one.bin"])
+    assert p.assets(moved, "release", ["one.bin"]) == {}
+
+
 def test_integrating_main_keeps_its_assets(project):
     p, root = project
     tree = root.parent / "work"

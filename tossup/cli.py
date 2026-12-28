@@ -68,8 +68,9 @@ def hook(c, event, key=None):
     """Clients started without a session key are identified by their own session."""
     name = event.get("tool_name", "")
     agent = event.get("agent_id") or ""
-    if event["hook_event_name"] == "SubagentStop":
-        if agent:
+    if event["hook_event_name"] in ("Stop", "SubagentStop"):
+        # A finished turn has every result of its own calls. An interrupted one sends no event.
+        if agent or event["hook_event_name"] == "Stop":
             c.settle(key or event["session_id"], agent)
         return
     if name.startswith("mcp__tossup__"):
@@ -306,7 +307,6 @@ def main():
             else:
                 hook(c, event, key)
         elif command == "end":
-            c.settle(args[1])
             c.release(args[1])
         elif command == "mcp":
             root = checkout(os.environ["TOSSUP_ROOT"]) if key else None
@@ -325,7 +325,6 @@ def main():
                 [args[0], *flags, *args[1:]],
                 env=dict(os.environ, TOSSUP_SESSION=key, TOSSUP_ROOT=str(Path.cwd())),
             )
-            c.settle(key)
             for item in c.status():
                 if item["session"] == key:
                     c.release(key)

@@ -225,11 +225,19 @@ class Projects:
         ).fetchall():
             tree = Path(row["owner"])
             if tree not in changes:
-                if not tree.exists():  # Deleted outside Tossup, with its files.
+                same = [t for t, i in identities.items() if i == row["generation"]]
+                if same:  # Git moved the worktree. Its claims follow.
+                    tree = same[0]
+                    db.execute(
+                        "UPDATE assets SET owner=? WHERE project=? AND file=?",
+                        (str(tree), project, row["file"]),
+                    )
+                elif not tree.exists():  # Deleted outside Tossup, with its files.
                     db.execute(
                         "DELETE FROM assets WHERE project=? AND file=?",
                         (project, row["file"]),
                     )
+            if tree not in changes:
                 continue
             if row["generation"] != identities[tree]:
                 raise Refused(
