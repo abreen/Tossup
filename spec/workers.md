@@ -1,0 +1,26 @@
+# Workers
+
+A worker is an installed client that the [factory](factory.md) runs for one
+task. It is told to stay on its branch, use [reservations](reservations.md),
+commit, release, and then submit or ask. It never merges or pushes.
+
+It starts with the task's title, description, and everything the operator and
+earlier workers wrote. A project can add instructions with
+[`factory_prompt`](settings.md#factory).
+
+| Client | How it runs |
+| --- | --- |
+| Claude Code | Auto mode |
+| Codex | Workspace sandbox, without network access. It starts only if Tossup's [hooks](hooks.md) are trusted |
+| Antigravity | Code only, without shared apps. Tested only with a simulated client |
+
+Tossup's tools and the shared servers need no approval, because reservations
+guard them. Anything else the client does not allow becomes a
+[permission request](permissions.md).
+
+Stopping a worker closes the client and what it started, except apps that
+Tossup opened. A reservation with an unfinished call stays for
+[recovery](recovery.md).
+
+The client's error output is kept in `worker-NUMBER.log` in the
+[profile](profile.md).

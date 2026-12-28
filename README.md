@@ -45,6 +45,6 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 
 Then [share an app](SETUP.md#share-an-app) and [connect your agents](SETUP.md#connect-your-agents).
 
-[Setup](SETUP.md) · [Known issues](KNOWN_ISSUES.md) · [Integrations](INTEGRATIONS.md) · [How it works](ARCHITECTURE.md)
+[Setup](SETUP.md) · [Known issues](KNOWN_ISSUES.md) · [Integrations](INTEGRATIONS.md) · [Design](ARCHITECTURE.md) · [Spec](spec)
 
 MIT licensed. The board includes OverType (MIT) and fonts under the [SIL Open Font License](web/fonts).

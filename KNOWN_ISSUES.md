@@ -14,6 +14,7 @@
 
 ## Bugs
 
+- When you deny a Codex or Antigravity worker's request, the agent doesn't see your reason.
 - In windows under 1000 pixels wide, Tab can reach the page behind an open panel.
 - Under 700 pixels, going offline changes the width of the header buttons.
 
