@@ -133,3 +133,44 @@ def test_factory_menu(project, monkeypatch):
     model(None)
     assert model.checked and json.loads(path.read_text()) == cfg
     assert not cfg["models"]["example"]["enabled"]
+
+
+def test_project_boards_and_session_controls(project, monkeypatch):
+    import ctypes
+
+    from tossup.projects import git
+
+    p, root = project
+    path = root.parent / "second"
+    git(root, "clone", str(root), str(path))
+    p.register("Second & one", path)
+    c = p.c
+    op = Operator(Factory(Board(c), {}))
+    monkeypatch.setattr(op, "background", lambda fn: fn())
+    opened = []
+    assert c.acquire("owner", root, {"device": ""}) == "owned"
+    assert c.acquire("waiting", root, {"device": ""}) == "queued"
+    items = {i.text: i for i in op.items(opened.append, lambda: None) if i.visible}
+    boards = {i.text: i for i in items["Open board"].submenu}
+    boards["Second & one"](None)
+    boards["lab"](None)
+    assert opened == ["Second & one", "lab"]
+    owner, waiting, _ = items["Reservations"].submenu
+    cancel, _ = waiting.submenu
+    cancel(None)
+    assert c.acquire("waiting", root, {"device": ""}) == "queued"
+    with pytest.raises(Refused):
+        cancel(None)
+    _, recover = owner.submenu
+    monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda *args: 7)
+    recover(None)
+    assert len(c.status()) == 2
+    monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda *args: 6)
+    recover(None)
+    assert [r["session"] for r in c.status()] == ["waiting"]
+    assert c.acquire("waiting", root, {"device": ""}) == "owned"
+    c.release("waiting")
+    c.acquire("owner", root, {"device": ""})
+    with pytest.raises(Refused):
+        recover(None)
+    assert c.status()[0]["session"] == "owner"

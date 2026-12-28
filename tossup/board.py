@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
 
     def add(self, project, title, brief="", model="", author="operator"):
         if not title.strip() or len(title) > 200 or len(brief) > 20000:
-            raise Refused("Check title and brief")
+            raise Refused("Check title and description")
         with self.c.transaction() as db:
             if not db.execute(
                 "SELECT 1 FROM projects WHERE name=? AND archived=0", (project,)
@@ -112,13 +112,12 @@ CREATE TABLE IF NOT EXISTS usage_windows(
         with self.c.transaction() as db:
             r = self.get(db, task)
             stage = r["stage"]
-            if (
-                action != "Note"
-                and db.execute(
-                    "SELECT 1 FROM requests WHERE phase='switching' AND root=?",
-                    (r["tree"],),
-                ).fetchone()
-            ):
+            if fields.get("expected_stage", stage) != stage:
+                raise Refused("The task has changed. Reopen it to continue.")
+            if db.execute(
+                "SELECT 1 FROM requests WHERE phase='switching' AND root=?",
+                (r["tree"],),
+            ).fetchone():
                 raise Refused("This task is being discarded")
             if action in ("Ready", "Backlog", "Edit", "Delete", "Top", "Place"):
                 self.get(db, task, ["Ready", "Backlog"])
@@ -127,7 +126,18 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                         raise Refused("Use Discard for a task with a worktree")
                     db.execute("DELETE FROM tasks WHERE id=?", (task,))
                     return
-                if action == "Edit":
+                if (
+                    action == "Edit"
+                    or action in ("Ready", "Backlog")
+                    and "title" in fields
+                ):
+                    title = fields.get("title", r["title"])
+                    if (
+                        not title.strip()
+                        or len(title) > 200
+                        or len(fields.get("brief", r["brief"])) > 20000
+                    ):
+                        raise Refused("Check title and description")
                     if "project" in fields and fields["project"] != r["project"]:
                         if (
                             r["tree"]
@@ -144,27 +154,39 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                             db.execute(
                                 f"UPDATE tasks SET {k}=? WHERE id=?", (fields[k], task)
                             )
-                else:
+                if action != "Edit":
                     if action in ("Ready", "Backlog"):
                         stage = action
-                    order = [
-                        row[0]
-                        for row in db.execute(
-                            "SELECT id FROM tasks WHERE stage=? AND id!=? ORDER BY place,id",
-                            (stage, task),
-                        )
-                    ]
+                    order = db.execute(
+                        "SELECT id,project FROM tasks WHERE stage=? AND id!=? ORDER BY place,id",
+                        (stage, task),
+                    ).fetchall()
                     index = 0 if action == "Top" else fields.get("index", len(order))
-                    order.insert(max(0, index), task)
+                    # Translate a drop on one board into the shared factory queue.
+                    if "project_index" in fields:
+                        slots = [
+                            i
+                            for i, (_, name) in enumerate(order)
+                            if name == r["project"]
+                        ]
+                        position = max(0, fields["project_index"])
+                        if slots:
+                            index = (
+                                slots[position]
+                                if position < len(slots)
+                                else slots[-1] + 1
+                            )
+                    ids = [i for i, _ in order]
+                    ids.insert(max(0, index), task)
                     db.executemany(
-                        "UPDATE tasks SET place=? WHERE id=?", enumerate(order)
+                        "UPDATE tasks SET place=? WHERE id=?", enumerate(ids)
                     )
             elif action == "Resume":
                 self.get(db, task, ["Review", "Needs you", "Stuck"])
                 if r["run"]:
                     raise Refused("Worker still active")
                 stage = "Ready"
-            elif action != "Note":
+            else:
                 raise Refused(action)
             self.log(db, task, "operator", action + " " + text)
             db.execute("UPDATE tasks SET stage=? WHERE id=?", (stage, task))
@@ -448,11 +470,13 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 decision + " " + r["request"] + " " + (reason or ""),
             )
 
-    def discard(self, task, confirmed=None):
+    def discard(self, task, confirmed=None, expected_stage=None):
         """Remove a task and its worktree. The branch and its commits stay.
         Ignored files are listed first and deleted only when that same list is confirmed."""
         with self.c.transaction() as db:
             t = self.get(db, task, ["Stuck", "Review", "Backlog", "Done"])
+            if expected_stage is not None and expected_stage != t["stage"]:
+                raise Refused("The task has changed. Reopen it to continue.")
             if t["run"]:
                 raise Refused("Task still active")
             if not t["tree"]:
@@ -519,9 +543,11 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 return
         self.c.reconcile(session, ticket)
 
-    def merge(self, task):
+    def merge(self, task, expected_tip=None):
         with self.c.transaction() as db:
             r = self.get(db, task, ["Review"])
+            if expected_tip is not None and expected_tip != r["tip"]:
+                raise Refused("The reviewed commit changed. Review the new work first.")
             root = db.execute(
                 "SELECT root FROM projects WHERE name=?", (r["project"],)
             ).fetchone()[0]

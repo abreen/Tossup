@@ -3,6 +3,7 @@
 import ctypes
 import json
 import threading
+import time
 from pathlib import Path
 
 import pystray
@@ -85,6 +86,42 @@ def message(text):
     ctypes.windll.user32.MessageBoxW(None, str(text)[:4000], "Tossup", 0x40)
 
 
+def form(title, fields):
+    """Collect all inputs in one tray-owned window."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    window = tk.Tk()
+    window.title(title)
+    window.columnconfigure(1, weight=1)
+    entries = []
+    for i, (label, value) in enumerate(fields):
+        ttk.Label(window, text=label).grid(row=i, column=0, sticky="w", padx=12)
+        if isinstance(value, list):
+            widget = ttk.Combobox(window, values=value, state="readonly", width=48)
+            if value:
+                widget.current(0)
+        else:
+            widget = ttk.Entry(window, width=48)
+            widget.insert(0, value)
+        widget.grid(row=i, column=1, sticky="ew", padx=12, pady=8)
+        entries.append(widget)
+    result = []
+
+    def accept(event=None):
+        result.extend(entry.get().strip() for entry in entries)
+        window.destroy()
+
+    ttk.Button(window, text=title, command=accept).grid(
+        row=len(fields), column=1, sticky="e", padx=12, pady=12
+    )
+    window.bind("<Return>", accept)
+    window.bind("<Escape>", lambda event: window.destroy())
+    entries[0].focus_set()
+    window.mainloop()
+    return result
+
+
 class Operator:
     def __init__(self, factory):
         self.factory = factory
@@ -163,7 +200,88 @@ class Operator:
             + f" · {len(self.factory.active)} active · "
             + self.factory.settings.get("default_model", "")
         )
+        with self.c.transaction() as db:
+            limits = self.factory.board.limits(db, self.factory.settings)
+        for u in limits:
+            used = "refused" if u["refused"] else f"{u['percent']}%"
+            reset = time.strftime("%c", time.localtime(u["reset"]))
+            waiting = " (waiting)" if u["blocked"] else ""
+            lines.append(f"{u['provider']} {u['name']} {used}{waiting}, resets {reset}")
         message("\n\n".join(lines))
+
+    def register(self):
+        values = form(
+            "Register",
+            [
+                ("Project name", ""),
+                ("Primary worktree", ""),
+                ("Claimable extensions", ""),
+            ],
+        )
+        if values:
+            name, root, extensions = values
+            if not root:
+                raise Refused("Select a primary worktree")
+            self.factory.board.projects.register(
+                name, root, [e.strip() for e in extensions.split(",") if e.strip()]
+            )
+
+    def reserve(self):
+        root = next(
+            (
+                p["root"]
+                for p in self.factory.board.projects.list()
+                if not p["archived"]
+            ),
+            "",
+        )
+        values = form(
+            "Reserve",
+            [
+                ("Worktree", root),
+                ("Resource", sorted(set(self.c.servers.values()))),
+                ("Relative target", ""),
+                ("Process ID to adopt (optional)", ""),
+            ],
+        )
+        if values:
+            root, name, target, pid = values
+            if not root:
+                raise Refused("Select a worktree")
+            result = reserve(self.c, root, {name: target}, int(pid) if pid else None)
+            if result not in ("owned", "queued"):
+                raise Refused(result)
+
+    def session_menu(self, row):
+        session, ticket = row["session"], row["ticket"]
+
+        def recover():
+            question = (
+                f"Recover {session}?\n{row['root']}\n{row['reason']}\n\n"
+                "Have you checked the process, saved edits and confirmed no work remains in flight?"
+            )
+            # Yes/No, default No. The ticket must still identify this reservation.
+            if ctypes.windll.user32.MessageBoxW(None, question, "Tossup", 0x134) == 6:
+                self.factory.board.recover(session, ticket)
+
+        if row["phase"] == "queued":
+            yield self.action("Cancel", lambda: self.c.cancel(session, ticket))
+            if session == "operator":
+                yield self.action("Try now", lambda: resume(self.c, row))
+        if row["phase"] == "owned":
+            yield self.action(
+                "Release", lambda: self.c.release(session, expected=ticket)
+            )
+            if session == "operator" or session.startswith("operator:"):
+                for name, target in row["targets"].items():
+                    if target is not None and hasattr(self.c.apps.get(name), "close"):
+                        yield self.action(
+                            f"Save and close {name}",
+                            lambda n=name: self.c.release(
+                                session, close=n, expected=ticket
+                            ),
+                        )
+        yield self.action("Recover…", recover)
 
     def select_model(self, name):
         path = Path(self.c.database).parent / "settings.json"
@@ -190,10 +308,54 @@ class Operator:
         def toggle():
             f.paused = not f.paused
 
-        yield Item("Open board", show, default=True)
+        projects = f.board.projects.list()
+        if len(projects) > 1:
+            yield Item(
+                "Open board",
+                Menu(
+                    *[
+                        Item(p["name"], lambda icon, item: show(item.text))
+                        for p in projects
+                    ]
+                ),
+            )
+            # Clicking the icon opens the last project in this session.
+            yield Item("Open board", lambda: show(), visible=False, default=True)
+        else:
+            yield Item(
+                "Open board",
+                lambda: show() if projects else self.background(self.register),
+                default=True,
+            )
         yield self.action("Status", self.status)
         yield Menu.SEPARATOR
         rows = {r["session"]: r for r in self.c.status(tickets=True)}
+        reservations = [
+            Item(
+                f"{r['phase']} · {s} · {Path(r['root']).name}",
+                Menu(*self.session_menu(r)),
+            )
+            for s, r in rows.items()
+        ]
+        if self.c.servers:
+            reservations.append(self.action("Reserve…", self.reserve))
+        if reservations:
+            yield Item("Reservations", Menu(*reservations))
+        yield Item(
+            "Projects",
+            Menu(
+                self.action("Register…", self.register),
+                *(
+                    self.action(
+                        ("Restore " if p["archived"] else "Archive ") + p["name"],
+                        lambda project=p: f.board.projects.archive(
+                            project["name"], not project["archived"]
+                        ),
+                    )
+                    for p in projects
+                ),
+            ),
+        )
         for name, app in self.c.apps.items():
             if hasattr(app, "tray"):
                 yield app.tray(self, name, rows.get("operator:" + name))

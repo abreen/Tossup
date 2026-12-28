@@ -45,7 +45,7 @@ Never report success because time has passed.
 
 | Method | Purpose |
 | --- | --- |
-| `close()` | Save, close and confirm the exit. Adds Close to the board. |
+| `close()` | Save, close and confirm the exit. Adds Save and close to the reservation’s tray menu. |
 | `adopt(root, target, pid)` | Take over a process the operator already opened, after checking it. |
 | `requirements(root, target)` | List other resources that must be reserved in the same request. |
 | `conflicts(*trees)` | Return true if the application has files open in these worktrees. Checked before a merge, discard or worktree reuse. |

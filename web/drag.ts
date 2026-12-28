@@ -24,6 +24,7 @@ export class CardDrag {
   private drag: Drag | null = null;
   // A click that comes straight after a drag is the end of the drag, not a click on a card.
   private quietUntil = 0;
+  private touch = false;
 
   /** `lists` are the lists a card may be let go in, each with `data-column` and inside an element
    * with `data-zone` (the area over which it takes the card); `ended` is told when a drag ends,
@@ -35,6 +36,10 @@ export class CardDrag {
     window.addEventListener("pointermove", (event) => this.move(event));
     window.addEventListener("pointerup", (event) => this.up(event));
     window.addEventListener("pointercancel", () => this.cancel());
+    // Leave swipes to the browser until a long press actually lifts a card.
+    window.addEventListener("touchmove", event => {
+      if (this.touch && this.drag && event.cancelable) event.preventDefault();
+    }, { passive: false });
     window.addEventListener("blur", () => this.cancel());
     window.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && this.drag) {
@@ -61,7 +66,15 @@ export class CardDrag {
     card.addEventListener("pointerdown", (event) => {
       // Its own buttons, the title aside, stay buttons.
       if (event.button !== 0 || this.drag || (event.target as HTMLElement).closest("button:not(.title)")) return;
-      this.press = { card, id, column, index, x: event.clientX, y: event.clientY, pointer: event.pointerId };
+      const press = { card, id, column, index, x: event.clientX, y: event.clientY, pointer: event.pointerId };
+      this.press = press;
+      this.touch = event.pointerType === "touch";
+      if (this.touch) window.setTimeout(() => {
+        if (this.press === press && card.isConnected) this.begin(press);
+      }, 380);
+    });
+    card.addEventListener("contextmenu", event => {
+      if (this.touch && (this.press || this.drag)) event.preventDefault();
     });
   }
 
@@ -69,6 +82,10 @@ export class CardDrag {
     if (this.press && !this.drag) {
       if (event.pointerId !== this.press.pointer) return;
       if (Math.hypot(event.clientX - this.press.x, event.clientY - this.press.y) < START) return;
+      if (this.touch || !this.press.card.isConnected) {
+        this.press = null;
+        return;
+      }
       this.begin(this.press);
     }
     const drag = this.drag;
@@ -152,7 +169,8 @@ export class CardDrag {
     const y = drag.pointerY - box.top - list.clientTop + list.scrollTop;
     const boxes: Box[] = cards.map((card) => ({ left: card.offsetLeft, top: card.offsetTop, width: card.offsetWidth,
                                                 height: card.offsetHeight }));
-    const index = slotIndex(boxes, x, y, list.classList.contains("grid"));
+    const grid = list.classList.contains("grid") && boxes.some(box => box.width < list.clientWidth * 0.8);
+    const index = slotIndex(boxes, x, y, grid);
     if (drag.gap.parentElement === list && gapIndex(list, drag.gap) === index) return;
     const from = drag.gap.parentElement;
     slide([list, ...(from && from !== list ? [from] : [])], () => {
@@ -167,8 +185,9 @@ export class CardDrag {
     const drag = this.drag;
     if (!drag || event.pointerId !== drag.pointer) return;
     const list = drag.gap.parentElement;
-    const to = list?.dataset.column;
-    const drop = list && to ? { id: drag.id, from: drag.column, fromIndex: drag.index, to, index: gapIndex(list, drag.gap) } : null;
+    const tab = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-drop]");
+    const to = tab?.dataset.drop ?? list?.dataset.column;
+    const drop = list && to ? { id: drag.id, from: drag.column, fromIndex: drag.index, to, index: tab ? drag.index : gapIndex(list, drag.gap) } : null;
     this.quietUntil = performance.now() + 300;
     this.finish(drag);
     this.ended(drop && (drop.to !== drop.from || drop.index !== drop.fromIndex) ? drop : null);

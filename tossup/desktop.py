@@ -1,10 +1,12 @@
 """Loopback board and Windows notification-area controls."""
 
+import json
 import secrets
 import threading
 import time
 import webbrowser
 from pathlib import Path
+from urllib.parse import urlencode
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -21,22 +23,29 @@ def web(factory, key):
     b = factory.board
     c = b.c
 
-    def state():
+    def state(project):
         with c.transaction() as db:
             permissions = [
                 dict(r)
                 for r in db.execute("SELECT * FROM permissions WHERE decision IS NULL")
             ]
-            usage = b.limits(db, factory.settings)
             summaries = {
                 row["task"]: dict(row)
-                for row in db.execute("""
+                for row in db.execute(
+                    """
                 SELECT task,min(at) AS created,max(at) AS changed,
                     max(CASE WHEN author='factory' AND body='Started' THEN at END) AS started,
+                    max(CASE WHEN author='worker' THEN at END) AS reported,
+                    max(CASE WHEN author='operator' AND (body LIKE 'Edit %' OR body LIKE 'Ready %') THEN at END) AS edited,
+                    (SELECT body FROM history WHERE task=h.task AND author='factory' ORDER BY id DESC LIMIT 1) AS outcome,
                     (SELECT author FROM history WHERE task=h.task ORDER BY id LIMIT 1) AS creator,
                     (SELECT body FROM history WHERE task=h.task AND author='worker' ORDER BY id DESC LIMIT 1) AS report
-                FROM history h GROUP BY task
-            """)
+                FROM history h
+                WHERE ? IS NULL OR h.task IN (SELECT id FROM tasks WHERE project=?)
+                GROUP BY task
+            """,
+                    (project, project),
+                )
             }
             for p in permissions:
                 row = db.execute(
@@ -44,6 +53,25 @@ def web(factory, key):
                     (p["run"],),
                 ).fetchone()
                 p["denial"] = row[0] if row else ""
+            if project is not None:
+                info = db.execute(
+                    "SELECT name,archived FROM projects WHERE name=?", (project,)
+                ).fetchone()
+                if not info:
+                    raise Refused("Open a project from the Tossup tray")
+                tasks = []
+                for row in db.execute(
+                    "SELECT id,title,brief,stage,place,tree,run,tip,tokens,cost FROM tasks WHERE project=? ORDER BY place,id",
+                    (project,),
+                ):
+                    task = dict(row)
+                    task.update(summaries.get(task["id"], {}))
+                    task["permissions"] = [
+                        p for p in permissions if p["task"] == task["id"]
+                    ]
+                    tasks.append(task)
+                return {"project": dict(info), "tasks": tasks}
+            usage = b.limits(db, factory.settings)
         cfg = factory.settings
         return dict(
             columns=COLUMNS,
@@ -69,15 +97,30 @@ def web(factory, key):
     def action(op, **data):
         if op == "History":
             with c.transaction() as db:
-                return [
+                history = [
                     dict(row)
                     for row in db.execute(
                         "SELECT * FROM history WHERE task=? ORDER BY id DESC",
                         (data["task"],),
                     )
                 ]
+            # Earlier decisions store a serialized request and a free-text reason
+            # in the same history column. Separate them for the board only.
+            for entry in history:
+                verb, _, text = entry["body"].partition(" ")
+                if entry["author"] == "operator" and verb in ("allow", "deny"):
+                    entry["body"] = "Allowed" if verb == "allow" else "Denied"
+                    try:
+                        _, end = json.JSONDecoder().raw_decode(text)
+                    except ValueError:
+                        continue
+                    entry["permission"] = {
+                        "id": entry["id"],
+                        "request": text[:end],
+                        "denial": text[end:].strip(),
+                    }
+            return history
         if op in ("Open", "Preview"):
-            import json
             import os
 
             with c.transaction() as db:
@@ -97,7 +140,7 @@ def web(factory, key):
         elif op == "Add":
             b.add(**data)
         elif op == "Discard":
-            return b.discard(data["task"], data.get("confirmed"))
+            return b.discard(**data)
         elif op == "Merge":
             b.merge(**data)
         elif op == "Answer":
@@ -142,7 +185,9 @@ def web(factory, key):
                 if isinstance(response, FileResponse):
                     return response
                 return JSONResponse(response)
-            return JSONResponse(await run_in_threadpool(state))
+            return JSONResponse(
+                await run_in_threadpool(state, request.query_params.get("project"))
+            )
         except Exception as exc:
             return JSONResponse(str(exc), 400)
 
@@ -169,8 +214,20 @@ def desktop(home, c, settings):
         )
     )
 
-    def show():
-        webbrowser.open(f"http://127.0.0.1:{port}/#{key}")
+    last_project = None
+
+    def show(project=None):
+        nonlocal last_project
+        if project is None:
+            projects = factory.board.projects.list()
+            if not projects:
+                operator.background(operator.register, "register")
+                return
+            active = [p["name"] for p in projects if not p["archived"]]
+            project = last_project or (active or [projects[0]["name"]])[0]
+        last_project = project
+        query = urlencode({"project": project})
+        webbrowser.open(f"http://127.0.0.1:{port}/?{query}#{key}")
 
     def quit_app(icon):
         if factory.active or operator.jobs - {"discover"}:
