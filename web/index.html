@@ -10,41 +10,41 @@
 </head>
 <body>
   <header>
+    <svg class="logo" viewBox="5 6 22.3 21" aria-hidden="true"><path d="M5 8.5H16V27M16 8.5 25.5 18"/></svg>
     <h1 id="project"></h1>
-    <nav id="tabs" aria-label="Task stages"></nav>
-    <button id="new-task" disabled>New task</button>
+    <nav id="tabs" aria-label="Tasks"></nav>
+    <button id="toggle" aria-controls="queue" aria-expanded="false" disabled><svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h9"/></svg><span>Queue</span><i></i></button>
+    <button id="new-task" disabled><svg viewBox="0 0 24 24"><path d="M12 4.5v15M4.5 12h15"/></svg><span>New task</span></button>
   </header>
-  <p id="status" role="status"></p>
   <main>
-    <section id="cards"></section>
-    <article id="task" hidden></article>
+    <section id="needs" aria-label="Needs you" hidden>
+      <div class="heading">
+        <h2>Needs you<i></i></h2>
+        <div class="arrows">
+          <button aria-label="Previous"><svg viewBox="0 0 18 18"><path d="M11.5 3 5.5 9l6 6"/></svg></button>
+          <button aria-label="Next"><svg viewBox="0 0 18 18"><path d="m6.5 3 6 6-6 6"/></svg></button>
+        </div>
+      </div>
+      <div id="waiting"></div>
+    </section>
+    <section id="cards" class="grid" data-zone></section>
+    <article id="task" tabindex="-1" hidden></article>
   </main>
-  <dialog id="editor">
-    <form id="edit">
-      <h2 id="editor-title">New task</h2>
-      <label>Title<input id="title" required maxlength="200" autocomplete="off"></label>
-      <label>Description<textarea id="description" maxlength="20000" rows="10"></textarea></label>
-      <p id="rejected"></p>
-      <div id="edit-extra"></div>
-      <p class="error" role="alert"></p>
-      <footer>
-        <button type="button" id="remove" class="link danger"></button>
-        <button type="button" id="cancel">Cancel</button>
-        <button id="save" class="primary"></button>
-        <button id="move" class="primary"></button>
-      </footer>
-    </form>
-    <form id="decide" hidden>
-      <h2 id="decision-title"></h2>
-      <p id="message"></p>
-      <textarea id="reason" aria-labelledby="message" rows="4"></textarea>
-      <p class="error" role="alert"></p>
-      <footer>
-        <button type="button" id="no">Cancel</button>
-        <button id="yes"></button>
-      </footer>
-    </form>
-  </dialog>
+  <aside id="queue" aria-label="Queue" data-zone="scroll" inert>
+    <h2>Queue</h2>
+    <section id="running">
+      <h3>Now</h3>
+      <div></div>
+    </section>
+    <section id="upcoming">
+      <h3>Next</h3>
+      <div id="next" data-column="Ready"></div>
+    </section>
+    <div id="empty" hidden>
+      <svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h9"/></svg>
+      No tasks
+    </div>
+  </aside>
   <script type="module" src="./main.ts"></script>
 </body>
 </html>

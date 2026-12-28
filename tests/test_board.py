@@ -81,7 +81,7 @@ def test_discard_built_task(project):
     assert b.discard(i) == b.discard(i, ["Saved/"]) == ["Intermediate/"]
     assert tree.exists() and b.tasks()
     (tree / "stray").write_text("unsaved")
-    with pytest.raises(Refused, match="open edits"):
+    with pytest.raises(Refused, match="uncommitted edits"):
         b.discard(i, ["Intermediate/"])
     (tree / "stray").unlink()
     branch = b.tasks()[0]["branch"]
@@ -164,6 +164,27 @@ def test_merge_beside_untracked_files(project):
     assert b.discard(i) == ["Intermediate/"]
     b.discard(i, ["Intermediate/"])
     assert not tree.exists()
+
+
+def test_merge_start_is_reported(project):
+    from starlette.testclient import TestClient
+
+    from tossup.desktop import Factory, web
+
+    p, root = project
+    b = Board(p.c)
+    i, _ = finished(b, p, root)
+    began = time.time()
+    (root / "one.bin").write_bytes(b"mine")
+    with pytest.raises(Refused):
+        b.merge(i)
+    with TestClient(
+        web(Factory(b, {}), "test"), headers={"x-tossup": "test"}
+    ) as client:
+        (task,) = client.get("/api?project=lab").json()["tasks"]
+    assert task["stage"] == "Review"
+    assert began <= task["merging"] <= time.time()
+    assert task["outcome"] != "Merging"
 
 
 def test_order_and_edit(project):

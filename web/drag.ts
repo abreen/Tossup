@@ -1,21 +1,22 @@
-// Dragging the user's cards with the pointer, within Backlog or Ready or between them: the card
+// Dragging the user's cards with the pointer, within Backlog or the queue or between them: the card
 // follows the pointer, a gap opens where it would land, the other cards slide aside, and the page
-// (or a lane that scrolls by itself) scrolls while the pointer is near its edge.
+// (or the queue, when the pointer is over it) scrolls while the pointer is near its edge.
 
-import { type Box, slotIndex } from "./board";
+import { stillness } from "./dom";
 
 /** Where a dragged card was let go: its list's column and its index among that column's other cards. */
 export type Drop = { id: number; from: string; fromIndex: number; to: string; index: number };
 
 type Press = { card: HTMLElement; id: number; column: string; index: number; x: number; y: number; pointer: number };
-type Drag = Press & { gap: HTMLElement; grabX: number; grabY: number; pointerX: number; pointerY: number; frame: number };
+type Drag = Press & { gap: HTMLElement; hole: HTMLElement; home: HTMLElement; settled: boolean; grabX: number; grabY: number; pointerX: number; pointerY: number; frame: number };
 
 // How far the pointer moves before a press becomes a drag: less is a click.
 const START = 5;
-// How near the window's edge, or a lane's, the pointer scrolls it, and how fast it scrolls at the
+// How far a lifted card moves before it leaves its place.
+const LEAVE = 24;
+// How near the window's edge, or the queue's, the pointer scrolls it, and how fast it scrolls at the
 // very edge, in pixels a second (by the clock, so a faster screen scrolls no faster).
 const EDGE = 72;
-const LANE_EDGE = 40;
 const FASTEST = 1200;
 const SLIDE = "transform 160ms ease";
 
@@ -27,7 +28,8 @@ export class CardDrag {
   private touch = false;
 
   /** `lists` are the lists a card may be let go in, each with `data-column` and inside an element
-   * with `data-zone` (the area over which it takes the card); `ended` is told when a drag ends,
+   * with `data-zone` (the area over which it takes the card, "scroll" if it scrolls by itself); `started` is
+   * told when a card is lifted; `ended` is told when a drag ends,
    * with where the card was let go or null for a drag given up. */
   constructor(private lists: () => HTMLElement[], private started: () => void,
               private ended: (drop: Drop | null) => void) {
@@ -64,8 +66,7 @@ export class CardDrag {
   attach(card: HTMLElement, id: number, column: string, index: number): void {
     card.classList.add("movable");
     card.addEventListener("pointerdown", (event) => {
-      // Its own buttons, the title aside, stay buttons.
-      if (event.button !== 0 || this.drag || (event.target as HTMLElement).closest("button:not(.title)")) return;
+      if (event.button !== 0 || this.drag) return;
       const press = { card, id, column, index, x: event.clientX, y: event.clientY, pointer: event.pointerId };
       this.press = press;
       this.touch = event.pointerType === "touch";
@@ -94,35 +95,45 @@ export class CardDrag {
     drag.pointerX = event.clientX;
     drag.pointerY = event.clientY;
     this.follow(drag);
-    this.place(drag);
   }
 
   private begin(press: Press): void {
     const card = press.card;
     const box = card.getBoundingClientRect();
-    const gap = document.createElement("div");
-    gap.className = "gap";
-    gap.style.height = `${box.height}px`;
+    // Small enough for whichever list it lands in.
+    const width = Math.min(...this.lists().map((list) => list.clientWidth), box.width);
+    const home = card.parentElement!;
+    const [gap, hole] = ["gap", "hole"].map((name) => {
+      const node = document.createElement("div");
+      node.className = name;
+      node.style.height = `${box.height}px`;
+      return node;
+    });
     card.replaceWith(gap);
     // The card leaves its list and floats over the page.
     card.classList.add("floating");
-    Object.assign(card.style, { width: `${box.width}px`, height: `${box.height}px`, left: "0", top: "0" });
+    Object.assign(card.style, { width: `${width}px`, height: `${box.height}px`, left: "0", top: "0" });
     document.body.append(card);
     document.body.classList.add("dragging-card");
     window.getSelection()?.removeAllRanges();
     this.press = null;
-    const drag: Drag = { ...press, gap, grabX: press.x - box.left, grabY: press.y - box.top, pointerX: press.x,
+    const drag: Drag = { ...press, gap, hole, home, settled: false, grabX: (press.x - box.left) * width / box.width, grabY: press.y - box.top, pointerX: press.x,
                          pointerY: press.y, frame: 0 };
     this.drag = drag;
     this.follow(drag);
     this.started();
+    // The page may now be making room for the queue. Until it has, cards pass under a still pointer.
+    const moving = document.querySelector("main")!.getAnimations().map((animation) => animation.finished);
+    void Promise.allSettled(moving).then(() => drag.settled = true);
     let last = performance.now();
     const tick = (now: number) => {
       if (this.drag !== drag) return;
       // A frame late by more than a twentieth of a second scrolls no further than one that is not.
       const seconds = Math.min(0.05, Math.max(0, now - last) / 1000);
       last = now;
-      if (this.scroll(drag, seconds)) this.place(drag);
+      this.scroll(drag, seconds);
+      // Cards also move under a still pointer, as the page scrolls or makes room.
+      this.place(drag);
       drag.frame = requestAnimationFrame(tick);
     };
     drag.frame = requestAnimationFrame(tick);
@@ -132,48 +143,45 @@ export class CardDrag {
     drag.card.style.transform = `translate(${drag.pointerX - drag.grabX}px, ${drag.pointerY - drag.grabY}px)`;
   }
 
-  /** Scrolls the page, and a lane that scrolls by itself, while the pointer is near their edges;
-   * whether anything moved. */
-  private scroll(drag: Drag, seconds: number): boolean {
+  /** Scrolls the queue while the pointer is over it, or else the page, near their edges. */
+  private scroll(drag: Drag, seconds: number): void {
+    const queue = this.zones().find((zone) => zone.dataset.zone === "scroll" && over(zone, drag));
+    const target = queue ?? document.scrollingElement!;
+    const top = queue ? queue.getBoundingClientRect().top : document.querySelector("header")!.offsetHeight;
     const y = drag.pointerY;
-    const speed = (into: number, edge: number) => Math.ceil(FASTEST * seconds * Math.min(1, into / edge));
-    let moved = false;
-    const before = window.scrollY;
-    if (y < EDGE) window.scrollBy(0, -speed(EDGE - y, EDGE));
-    else if (y > window.innerHeight - EDGE) window.scrollBy(0, speed(y - (window.innerHeight - EDGE), EDGE));
-    moved ||= window.scrollY !== before;
-    for (const list of this.lists()) {
-      if (list.scrollHeight <= list.clientHeight) continue;
-      const box = list.getBoundingClientRect();
-      if (drag.pointerX < box.left || drag.pointerX > box.right || y < box.top - EDGE || y > box.bottom + EDGE) continue;
-      const was = list.scrollTop;
-      if (y < box.top + LANE_EDGE) list.scrollTop -= speed(box.top + LANE_EDGE - y, LANE_EDGE + EDGE);
-      else if (y > box.bottom - LANE_EDGE) list.scrollTop += speed(y - (box.bottom - LANE_EDGE), LANE_EDGE + EDGE);
-      moved ||= list.scrollTop !== was;
-    }
-    return moved;
+    const speed = (into: number) => Math.ceil(FASTEST * seconds * Math.min(1, into / EDGE));
+    if (y < top + EDGE) target.scrollTop -= speed(top + EDGE - y);
+    else if (y > window.innerHeight - EDGE) target.scrollTop += speed(y - (window.innerHeight - EDGE));
   }
 
-  /** Puts the gap where the card would land now, sliding the other cards aside. */
+  private zones(): HTMLElement[] {
+    return this.lists().map((list) => list.closest<HTMLElement>("[data-zone]") ?? list);
+  }
+
+  /** Opens the gap in the space under the pointer, sliding the other cards aside. */
   private place(drag: Drag): void {
-    const list = this.lists().find((list) => {
-      const zone = (list.closest("[data-zone]") ?? list).getBoundingClientRect();
-      return drag.pointerX >= zone.left && drag.pointerX <= zone.right && drag.pointerY >= zone.top
-        && drag.pointerY <= zone.bottom;
-    });
+    const list = this.lists()[this.zones().findIndex((zone) => over(zone, drag))];
     // Off every list, the gap stays where it last was.
     if (!list) return;
+    // The page makes room under a card just lifted. Until the operator moves it, it has not gone anywhere.
+    if (!drag.settled || Math.hypot(drag.pointerX - drag.x, drag.pointerY - drag.y) < LEAVE) return;
     const cards = [...list.querySelectorAll<HTMLElement>(":scope > .card")];
     const box = list.getBoundingClientRect();
     const x = drag.pointerX - box.left - list.clientLeft + list.scrollLeft;
     const y = drag.pointerY - box.top - list.clientTop + list.scrollTop;
-    const boxes: Box[] = cards.map((card) => ({ left: card.offsetLeft, top: card.offsetTop, width: card.offsetWidth,
-                                                height: card.offsetHeight }));
-    const grid = list.classList.contains("grid") && boxes.some(box => box.width < list.clientWidth * 0.8);
-    const index = slotIndex(boxes, x, y, grid);
+    const spaces = [...list.children].filter((node) => node.matches(".card, .gap, .hole")) as HTMLElement[];
+    const boxes: Box[] = spaces.map((node) => ({ left: node.offsetLeft, top: node.offsetTop, width: node.offsetWidth,
+                                                 height: node.offsetHeight }));
+    const index = slotIndex(boxes, x, y, spaces.length === cards.length);
     if (drag.gap.parentElement === list && gapIndex(list, drag.gap) === index) return;
     const from = drag.gap.parentElement;
     slide([list, ...(from && from !== list ? [from] : [])], () => {
+      // Its old place stays open while it is over the other list, so nothing there moves.
+      if (list === drag.home) drag.hole.remove();
+      else if (!drag.hole.isConnected) {
+        const after = drag.home.querySelectorAll(":scope > .card")[drag.index];
+        drag.home.insertBefore(drag.hole, after ?? null);
+      }
       const next = cards[index];
       if (next) list.insertBefore(drag.gap, next);
       else list.append(drag.gap);
@@ -184,10 +192,13 @@ export class CardDrag {
     if (this.press && event.pointerId === this.press.pointer) this.press = null;
     const drag = this.drag;
     if (!drag || event.pointerId !== drag.pointer) return;
+    drag.settled = true;
+    drag.pointerX = event.clientX;
+    drag.pointerY = event.clientY;
+    this.place(drag);
     const list = drag.gap.parentElement;
-    const tab = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-drop]");
-    const to = tab?.dataset.drop ?? list?.dataset.column;
-    const drop = list && to ? { id: drag.id, from: drag.column, fromIndex: drag.index, to, index: tab ? drag.index : gapIndex(list, drag.gap) } : null;
+    const to = list?.dataset.column;
+    const drop = list && to ? { id: drag.id, from: drag.column, fromIndex: drag.index, to, index: gapIndex(list, drag.gap) } : null;
     this.quietUntil = performance.now() + 300;
     this.finish(drag);
     this.ended(drop && (drop.to !== drop.from || drop.index !== drop.fromIndex) ? drop : null);
@@ -205,9 +216,40 @@ export class CardDrag {
     cancelAnimationFrame(drag.frame);
     this.drag = null;
     drag.gap.remove();
+    drag.hole.remove();
     drag.card.remove();
     document.body.classList.remove("dragging-card");
   }
+}
+
+function over(zone: HTMLElement, drag: Drag): boolean {
+  // The queue takes cards where it will rest, even while it is still sliding in.
+  if (zone.dataset.zone === "scroll") return drag.pointerX >= zone.offsetLeft && drag.pointerY >= zone.offsetTop;
+  const box = zone.getBoundingClientRect();
+  return drag.pointerX >= box.left && drag.pointerX <= box.right && drag.pointerY >= box.top && drag.pointerY <= box.bottom;
+}
+
+/** A card's box in its list, in the list's own space: where the layout puts it, not where it is drawn
+ * while it slides. */
+export type Box = { left: number; top: number; width: number; height: number };
+
+/** The space the pointer is in, given each space a list has, in order, and the pointer in the list's
+ * own coordinates. The dragged card's own space counts as one, so a card that lands there is under the
+ * pointer. Between spaces, the nearest one. Past the last, the end: another space if the list has none
+ * for the card yet. */
+export function slotIndex(spaces: Box[], x: number, y: number, open = false): number {
+  const last = spaces.at(-1);
+  if (!last) return 0;
+  const end = open ? spaces.length : spaces.length - 1;
+  const away = (at: number, from: number, size: number) => Math.max(from - at, at - from - size, 0);
+  const below = y - last.top - last.height;
+  if (below > 0 && (open || below > last.height)) return end;
+  const nearest = Math.min(...spaces.map((space) => away(y, space.top, space.height)));
+  const row = spaces.filter((space) => away(y, space.top, space.height) === nearest && space.top === spaces.find(
+    (other) => away(y, other.top, other.height) === nearest)!.top);
+  if (row.includes(last) && x > last.left + last.width) return end;
+  const across = row.map((space) => away(x, space.left, space.width));
+  return spaces.indexOf(row[across.indexOf(Math.min(...across))]);
 }
 
 /** The gap's index among the list's cards. */
@@ -226,7 +268,7 @@ function slide(lists: HTMLElement[], change: () => void): void {
   const cards = lists.flatMap((list) => [...list.querySelectorAll<HTMLElement>(":scope > .card")]);
   const was = new Map(cards.map((card) => [card, card.getBoundingClientRect()]));
   change();
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (stillness.matches) return;
   const moved: HTMLElement[] = [];
   for (const card of cards) {
     const before = was.get(card)!;

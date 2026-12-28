@@ -1,430 +1,218 @@
-// The board page's logic that needs no page: what the helper sends, and how it is shown in words.
+// What the board knows about tasks and how it words them. Nothing here touches the page.
 
+export const tabs = ["Backlog", "Done"] as const;
+export type Tab = typeof tabs[number];
+export type Permission = { id: number; request: string; denial: string };
 export type Task = {
   id: number;
   title: string;
   brief: string;
-  column: string;
-  place: number;
-  made_by: string;
-  made_at: number;
-  changed_at: number;
-  // The project it belongs to, by name.
-  project: string;
-  // The model the user chose for it, by id; "" is the default.
-  model_choice: string;
-  // What the factory keeps on a task it has taken; empty before.
-  worktree: string;
-  tip?: string;
-  branch: string;
-  // The model it runs on, in words (before it is taken, the one chosen for it; "" for the default).
-  model: string;
-  // The program its session runs in ("claude", "codex" or "antigravity"), and all the tokens its
-  // sessions read and wrote: every model call reads the whole conversation again, so `usage` says more.
-  agent: string;
-  tokens: number;
-  // What its sessions cost at list prices, whoever paid.
-  cost_usd?: number;
-  usage?: Usage;
-  overage_usd: number;   // its sessions' estimated cost beyond the subscription
-  question: string;
-  queued: boolean;
-  taken_at: number;
-  // Why its session rejected it, until the user edits it or moves it; empty otherwise.
-  rejected: string;
+  stage: Tab | "Ready" | "Working" | "Merging" | "Needs you" | "Review" | "Stuck";
+  tree: string;
+  run: string;
+  tip: string;
+  permissions: Permission[];
+  started?: number;
+  merging?: number;
+  reported?: number;
+  edited?: number;
+  changed?: number;
+  outcome?: string;
+  report?: string;
 };
+export type Board = { project: { name: string; archived: number }; tasks: Task[] };
+export type Entry = { id: number; author: string; body: string; at: number; permission?: Permission };
+export type Attachment = { name: string; marks?: string[] };
 
-export type FileView = { path: string; name: string; folder: string; openable: boolean };
-export type LogEntry = { id: number; task_id: number; at: number; kind: string; by: string; text: string; files: FileView[] };
-export type Mark = { seconds: number; text: string };
-export type Recording = { name: string; state: string; seconds: number | null; started: number; video: FileView; marks: Mark[] };
-/** A request waiting for the user's answer. For one its session insisted on, `your_reason` is the
- * user's reason for the no and `insisted` the session's answer to it (null otherwise). */
-export type Approval = {
-  id: number;
-  tool: string;
-  words: string;
-  input: string;
-  asked_at: number;
-  insisted: string | null;
-  your_reason: string;
-};
-/** A session's run now: what it is doing in a few words (its card's), and the whole of it (a command in
- * full, for its dialog alone; "" when the words say it all). */
-export type Run = { activity: string; detail: string; since: number; started: number; stopping: boolean };
-/** What the factory keeps on one task: its run now, since when its work is being discarded, its
- * approvals waiting, how often its session has insisted, everything said, its plays. */
-export type FactoryTask = {
-  run: Run | null;
-  discarding: number | null;
-  approvals: Approval[];
-  insists: number;
-  log: LogEntry[];
-  recordings: Recording[];
-};
-export type UsageWindow = { utilization: number | null; resets_at: number };
-/** The factory's line along the top. */
-export type Factory = {
-  running: number;
-  most: number;
-  held: number;
-  pool: number;
-  usage: Record<string, UsageWindow>;
-  usage_limit: number;
-  model: string;
-  waiting_because: string | null;
-  unclean: { worktree: string; why: string }[];
-};
-
-export type Request = { what: string; step: string; since: number };
-
-export type Strip = {
-  helper: string;
-  stopped_because: string | null;
-  managed: boolean;
-  merging: string | null;
-  resources: Record<string, string>;
-  activities?: {plugin: string; tool: string; worktree: string; running: boolean; expires: number}[];
-  prompts?: string[];
-  reports?: Record<string, {resource: string; managed: boolean; summary: string}>;
-  running: Request[];
-  waiting: Request[];
-  stopped_checkouts: { checkout: string; why: string }[];
-};
-
-/** A task's tokens over all its sessions' model calls: read and not from the cache, read from the
- * cache, written; how many calls those were; and what its session's conversation holds now, with
- * the most it can (0 where not known). */
-export type Usage = { fresh: number; cached: number; written: number; calls: number; context: number; window: number };
-
-/** A model a task may be given: its id ("" is the default), the words for it, and its list prices
- * in US dollars a million tokens, input and output ("$4 / $20"; "" where they are not known). */
-export type ModelChoice = { id: string; label: string; price?: string };
-
-/** A model as the task dialog lists it. */
-export function modelWords(model: ModelChoice): string {
-  if (!model.id) return "Default";
-  return model.price ? `${model.label} · ${model.price}` : model.label;
+export function submittedReport(rows: Entry[]): string {
+  const submission = rows.find(row => row.author === "worker" && row.body.startsWith("Review "));
+  return submission?.body.slice("Review ".length).trim() ?? "";
 }
 
-export type Snapshot = {
-  columns: string[];
-  users_columns: string[];
-  // What a task may be given: the projects the helper serves, and the models.
-  projects: string[];
-  models: ModelChoice[];
-  tasks: Task[];
-  strip: Strip;
-  factory: Factory | null;
-  factory_tasks: Record<string, FactoryTask>;
+/** Where the board shows a task. The queue holds what runs now and what comes next. */
+export function placeOf(task: Task): Tab | "Needs you" | "Now" | "Next" {
+  if (task.permissions.length || ["Needs you", "Review", "Stuck"].includes(task.stage)) return "Needs you";
+  if (task.stage === "Working" || task.stage === "Merging") return "Now";
+  return task.stage === "Ready" ? "Next" : task.stage as Tab;
+}
+
+/** Tasks waiting for the operator, longest first. Those already shown keep their place. */
+export function waitingOrder(tasks: Task[], shown: string[]) {
+  const place = (key: string) => shown.includes(key) ? shown.indexOf(key) : shown.length;
+  return tasks.filter(task => placeOf(task) === "Needs you")
+    .map(task => ({ task, key: task.id + ":" + (task.permissions[0]?.id ?? task.stage + task.changed) }))
+    .sort((a, b) => place(a.key) - place(b.key) || (a.task.changed ?? 0) - (b.task.changed ?? 0));
+}
+
+/** The board as the server will have it after a drop, shown while the request runs. */
+export function moved(tasks: Task[], id: number, stage: Task["stage"], index: number): Task[] {
+  const task = { ...tasks.find(t => t.id === id)!, stage };
+  const rest = tasks.filter(t => t.id !== id);
+  const next = rest.filter(t => t.stage === stage)[index];
+  rest.splice(next ? rest.indexOf(next) : rest.length, 0, task);
+  return rest;
+}
+
+/** Each project keeps one color, taken from its name. */
+export function projectColor(name: string) {
+  let hash = 2166136261;
+  for (const byte of new TextEncoder().encode(name)) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
+  return ["red", "green", "blue"][hash % 3];
+}
+
+export function report(task: Task): string {
+  if (task.stage === "Stuck" && task.outcome?.startsWith("Stuck ") && task.outcome.trim() !== "Stuck") {
+    return task.outcome.slice(6);
+  }
+  if (task.stage === "Backlog" && (!task.report?.startsWith("Backlog ") ||
+      (task.reported ?? 0) <= (task.edited ?? 0))) return "";
+  return (task.report ?? "").replace(/^(Review|Needs you|Stuck|Backlog|Note) /, "");
+}
+
+// Keep card summaries short. The full command and its paths stay visible at decision time.
+export function cardText(text: string): string {
+  return text
+    .replace(/[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*/g, "")
+    .replace(/(?<![^\s"'(<])(?:[A-Za-z]:\/|\/)[^\s"'<>]*\/([^\s\/"'<>]+)/g, "$1");
+}
+
+function humanKey(key: string): string {
+  const text = key.replace(/[_/]/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+type Fields = Record<string, unknown>;
+function lines(value: unknown, label = ""): string[] {
+  if (value && typeof value === "object") {
+    const parts = Object.entries(value);
+    if (!parts.length) return [label + " (empty)"];
+    return parts.flatMap(([key, field]) =>
+      lines(field, [label, Array.isArray(value) ? String(Number(key) + 1) : humanKey(key)].filter(Boolean).join(" / ")));
+  }
+  return [(label ? label + ": " : "") + (value === "" ? "(empty)" : String(value))];
+}
+
+// Workers send tool/input, method/details, or a native toolCall. Preserve arguments,
+// including working directory and scope, without showing the transport envelope.
+export function explain(permission: Permission) {
+  const request = JSON.parse(permission.request);
+  const action = request.original ?? request;
+  const fields: Fields = {};
+  for (const [key, value] of Object.entries(action)) {
+    if (["tool", "method", "name", "id", "toolCallId"].includes(key)) continue;
+    if (["input", "details", "args", "rawInput"].includes(key) &&
+        value && typeof value === "object" && !Array.isArray(value)) {
+      for (const [k, v] of Object.entries(value)) {
+        if (key === "details" && ["threadId", "turnId", "itemId", "approvalId"].includes(k)) continue;
+        fields[k in fields ? key + "/" + k : k] = v;
+      }
+    } else fields[key] = value;
+  }
+  const method = String(action.method ?? "").replace(/^item\//, "").replace(/\/requestApproval$/, "");
+  const tool = action.tool || action.name || humanKey(method);
+  const summaryKey = ["description", "reason", "title", "message"].find(k => typeof fields[k] === "string" && fields[k]);
+  const summary = summaryKey ? String(fields[summaryKey]) : tool || "Permission requested";
+  if (summaryKey) delete fields[summaryKey];
+  const details = Object.entries(fields).flatMap(([key, value]) =>
+    lines(value, key === "command" && typeof value === "string" ? "" : humanKey(key)));
+  const parts = Object.entries(fields).map(([key, value]) =>
+    tool === "Bash" && key === "timeout" && typeof value === "number"
+      ? { label: "Time limit", text: value % 60000 ? value / 1000 + " seconds" : value / 60000 + (value === 60000 ? " minute" : " minutes") }
+      : { label: humanKey(key), text: lines(value).join("\n"), code: key === "command" });
+  if (summaryKey && tool && tool !== summary) {
+    details.unshift(tool);
+    if (tool !== "Bash") parts.unshift({ label: "Tool", text: tool });
+  }
+  return {
+    insisted: request.appeal != null,
+    explanation: String(request.appeal ?? ""),
+    summary,
+    parts,
+    details: details.join("\n"),
+    denial: permission.denial,
+  };
+}
+
+export function waitingKind(task: Task): string {
+  if (task.permissions.length) return explain(task.permissions[0]).insisted ? "Insisting" : "Permission";
+  return task.stage === "Needs you" ? "Question" : task.stage;
+}
+
+export function elapsed(task: Task): string {
+  const start = task.stage === "Merging" ? task.merging : task.started;
+  if (!start) return "";
+  const minutes = Math.floor((Date.now() / 1000 - start) / 60);
+  if (minutes < 1) return "Less than a minute";
+  return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " hr " + minutes % 60 + " min";
+}
+
+export function historyTime(date: Date) {
+  const hours = date.getHours(), minutes = date.getMinutes();
+  const suffix = minutes ? ":" + String(minutes).padStart(2, "0") : "";
+  return (hours % 12 || 12) + suffix + (hours < 12 ? " am" : " pm");
+}
+
+const operatorEvents: Record<string, string> = {
+  Created: "You created the task", Edit: "You edited the task",
+  Ready: "You added the task to the queue", Backlog: "You moved the task to Backlog",
+  Place: "You reordered the task", Top: "You moved the task to the top",
+  Merged: "You merged the task",
 };
 
-// What each column holds, said when the pointer rests on its name.
-export const COLUMN_NOTES: Record<string, string> = {
-  Backlog: "Drafts and ideas, yours and the sessions', and tasks a session rejected. Nothing here is started.",
-  Ready: "Yours to put in order: the factory takes the topmost one whose project has a worktree free and whose model's usage allows, when a session is free.",
-  Working: "A session is working on it, or is about to.",
-  "Needs you": "Its session asked you something, waits for your approval, or insists on a no of yours.",
-  Review: "Its session says it is done: yours to look at, then Merge or Send back.",
-  Merging: "Its session is merging it into its project's main branch.",
-  Done: "In its project's main branch.",
-  Stuck: "Its session stopped and cannot go on by itself: Send back with notes to carry on.",
+const workerWriting: Record<string, string> = {
+  Note: "Agent note", "Needs you": "Agent question", Review: "Agent report",
+  Backlog: "Agent feedback", Stuck: "Agent explanation",
 };
 
-/** What the user can do to a task the factory has taken, as the helper allows it now. */
-export type Action = "allow" | "deny" | "reply" | "merge" | "send_back" | "discard" | "stop";
-
-export function actionsFor(task: Task, factory: FactoryTask | undefined): Action[] {
-  if (factory?.discarding) return [];
-  const running = !!factory?.run;
-  const going = running || task.queued;
-  const actions: Action[] = [];
-  if (running && factory!.approvals.length) actions.push("allow", "deny");
-  if (task.column === "Needs you" && task.question && !running) actions.push("reply");
-  if (task.column === "Review" && !going) actions.push("merge");
-  if ((task.column === "Review" || task.column === "Stuck") && !going) actions.push("send_back", "discard");
-  if ((task.column === "Backlog" || task.column === "Done") && task.worktree && !going) actions.push("discard");
-  if (going) actions.push("stop");
-  return actions;
+// The API returns newest first. Keep that order for display, but read forward
+// to distinguish an answer to a question from instructions after a review.
+export function historyItems(rows: Entry[]) {
+  let question = false, resuming = false;
+  // The start of a merge only times it. The merge itself is the event.
+  return rows.filter(row => row.author !== "factory" || row.body !== "Merging").reverse().map(entry => {
+    const { author, body } = entry;
+    const kind = body === "Needs you" || body.startsWith("Needs you ") ? "Needs you" : body.split(" ", 1)[0];
+    const text = body.slice(kind.length).trim();
+    let label = "", message = body.trim();
+    if (author === "assistant") label = "Agent";
+    if (author === "agent" && body === "Created") message = "Agent created the task";
+    if (author === "worker") {
+      label = workerWriting[kind] || "Agent";
+      if (workerWriting[kind]) message = text;
+    }
+    if (author === "operator") {
+      if (kind === "Resume") {
+        resuming = true;
+        label = question ? "Your reply" : "Your instructions";
+        message = text;
+      } else if (kind === "Note") {
+        label = "Your note";
+        message = text;
+      } else if (operatorEvents[kind]) {
+        message = operatorEvents[kind] + (text ? " — " + text : "");
+      }
+    }
+    if (author === "factory") {
+      question = kind === "Needs you";
+      if (kind === "Started") {
+        message = resuming ? "Agent resumed work" : "Agent started work";
+        resuming = false;
+      } else if (kind === "Review") message = "Agent submitted the task for review";
+      else if (kind === "Needs you") message = "Waiting for your answer";
+      else if (kind === "Backlog") message = "Task returned to Backlog";
+      else if (kind === "Stuck") message = text ? "Task stopped — " + text : "Task stopped";
+    }
+    return { entry, label, message };
+  }).reverse();
 }
 
-/** What a taken task's session is doing now, and for how long apart from it (so the words keep still
- * while the time grows), or null when nothing runs. */
-export function activityText(task: Task, factory: FactoryTask | undefined, now: number): { text: string; tail: string } | null {
-  if (factory?.discarding) return { text: "discarding its work", tail: duration(now - factory.discarding) };
-  const run = factory?.run;
-  if (run) return { text: run.stopping ? "stopping" : run.activity, tail: duration(now - run.since) };
-  if (task.queued) return { text: "waits for a free session", tail: "" };
-  return null;
-}
-
-// A line too long for its window, as the HUD's annunciator shows one: it stands still at its start,
-// moves along to its end, stands still there, and starts again, all on a clock that starts when its
-// text changes.
-export const TICKER_SPEED = 45;   // px a second
-export const TICKER_HOLD = 1.2;   // s at each end
-
-/** How far along (px) a line `overflow` px too long for its window is shown, `elapsed` seconds after
- * its text last changed. */
-export function tickerOffset(elapsed: number, overflow: number, speed = TICKER_SPEED, hold = TICKER_HOLD): number {
-  if (overflow <= 0) return 0;
-  const travel = overflow / speed;
-  const into = Math.max(0, elapsed) % (hold + travel + hold);
-  return Math.min(overflow, Math.max(0, (into - hold) * speed));
-}
-
-/** The last thing said of a task that tells how it stands (its session's finish, why it stopped),
- * passing over the factory's own lists of what it took and recorded. */
-export function lastWord(log: LogEntry[]): LogEntry | undefined {
-  return log.findLast((entry) => entry.kind !== "recordings" && entry.kind !== "taken");
-}
-
-/** Text as a sentence: ended by one full stop, whether or not it came with one. */
-export function sentence(text: string): string {
-  const trimmed = text.trim();
-  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
-}
-
-/** An estimated cost in US dollars, marked as an estimate, or nothing for none. */
-export function money(usd: number): string {
-  if (!usd) return "";
-  return usd < 0.01 ? "under ~$0.01" : `~$${usd.toFixed(2)}`;
+export function videoMark(mark: string) {
+  const match = /^(\d+(?:\.\d+)?)(?:\s+(.*))?$/.exec(mark);
+  return match ? { seconds: Number(match[1]), text: match[2] ?? "" } : null;
 }
 
 /** A time in a video, as minutes and seconds. */
 export function clock(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-}
-
-/** Who made a task in Backlog or Ready and when, and what its sessions cost beyond the subscription if
- * any did; before them its project, where the helper serves `several`, and the model chosen for it. */
-export function madeFacts(task: Task, now: number, several = false): string {
-  return [several ? task.project : "", task.model, task.made_by, task.made_at ? ago(now - task.made_at) : "", money(task.overage_usd)]
-    .filter(Boolean).join(" · ");
-}
-
-/** A count of tokens, short: 640, 184k, 2.3M. */
-export function count(tokens: number): string {
-  if (!tokens || tokens <= 0) return "0";
-  if (tokens < 1000) return String(tokens);
-  if (tokens < 999_500) return `${Math.round(tokens / 1000)}k`;
-  return `${(tokens / 1_000_000).toFixed(1)}M`;
-}
-
-/** How many tokens, in a word. */
-export function tokensWords(tokens: number): string {
-  return !tokens || tokens <= 0 ? "" : `${count(tokens)} tokens`;
-}
-
-/** A cost at list prices, or nothing for none. */
-export function listCost(usd: number | undefined): string {
-  if (!usd) return "";
-  return usd < 0.01 ? "under $0.01 list" : `$${usd.toFixed(2)} list`;
-}
-
-/** Whether a task's tokens are known in their parts. One taken before they were kept has only its sum. */
-function counted(usage: Usage | undefined): usage is Usage {
-  return !!usage && usage.fresh + usage.cached + usage.written > 0;
-}
-
-/** What a session's conversation holds now, against the most it can where that is known. */
-export function contextWords(usage: Usage | undefined): string {
-  if (!usage || usage.context <= 0) return "";
-  return usage.window > 0 ? `context ${count(usage.context)} of ${count(usage.window)}` : `context ${count(usage.context)}`;
-}
-
-/** A task's tokens for its card: what its sessions wrote, which is their work, and how full the
- * conversation is, which is what each further model call reads. Not the sum of all they read: that
- * counts the conversation again for every call. */
-export function usageFacts(task: Task): string[] {
-  if (!counted(task.usage)) return [tokensWords(task.tokens)].filter(Boolean);
-  return [`wrote ${count(task.usage.written)}`, contextWords(task.usage)].filter(Boolean);
-}
-
-/** A task's tokens in full, for its dialog; nothing where they are not known in their parts. */
-export function usageLine(task: Task): string {
-  const usage = task.usage;
-  if (!counted(usage)) return "";
-  const calls = usage.calls > 0 ? `${usage.calls} model ${usage.calls === 1 ? "call" : "calls"}: ` : "";
-  const read = `read ${count(usage.fresh)} new and ${count(usage.cached)} from the cache, wrote ${count(usage.written)}`;
-  const holds = usage.context > 0
-    ? ` The conversation holds ${count(usage.context)}${usage.window > 0 ? ` of ${count(usage.window)}` : ""} tokens now.`
-    : "";
-  return `${calls}${read}.${holds}`;
-}
-
-/** The facts of a taken task, for its card and its dialog; its project first, where the helper serves
- * `several`. */
-export function takenFacts(task: Task, factory?: FactoryTask, several = false): string[] {
-  const facts: string[] = [];
-  if (several && task.project) facts.push(task.project);
-  if (task.worktree) facts.push(`worktree ${task.worktree}`);
-  if (task.model) facts.push(task.model);
-  const cost = listCost(task.cost_usd);
-  if (cost) facts.push(cost);
-  facts.push(...usageFacts(task));
-  // What of that was beyond the subscription.
-  const over = money(task.overage_usd);
-  if (over) facts.push(`${over} over plan`);
-  const insists = factory?.insists ?? 0;
-  if (insists) facts.push(insists === 1 ? "insisted once" : `insisted ${insists} times`);
-  return facts;
-}
-
-/** How long a span of seconds is, in a word or two. */
-export function duration(seconds: number): string {
-  if (seconds < 60) return "under a minute";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours} h`;
-  return `${Math.floor(hours / 24)} days`;
-}
-
-/** How long ago something was, `seconds` before now. */
-export function ago(seconds: number): string {
-  return seconds < 60 ? "just now" : `${duration(seconds)} ago`;
-}
-
-/** The first lines of a brief, for its card: blank lines left out, and an ellipsis if there is more. */
-export function briefPreview(brief: string, lines = 3, characters = 220): string {
-  const kept = brief.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
-  let text = kept.slice(0, lines).join("\n");
-  let more = kept.length > lines;
-  if (text.length > characters) {
-    text = text.slice(0, characters).trimEnd();
-    more = true;
-  }
-  return more ? `${text}…` : text;
-}
-
-/** A card's box in its list, in the list's own space: where the layout puts it, not where it is drawn
- * while it slides. */
-export type Box = { left: number; top: number; width: number; height: number };
-
-/** Where a dragged card would land among a list's other cards, given their boxes in the list's order
- * and the pointer in the list's space: the number of cards before it. In a grid, filled left to right
- * and top to bottom, a card is before the pointer when its row is above it, or when it is in the
- * pointer's row and its middle is to the left; in a list of one card a row, when its middle is
- * above the pointer. */
-export function slotIndex(boxes: Box[], x: number, y: number, grid: boolean): number {
-  let index = 0;
-  for (const box of boxes) {
-    const before = grid
-      ? y >= box.top + box.height || (y >= box.top && x > box.left + box.width / 2)
-      : y > box.top + box.height / 2;
-    if (before) index++;
-  }
-  return index;
-}
-
-/** The board with a task moved to `index` (0 the top) among the other tasks of `column`, as the
- * helper will have it once it has the move: for the page to show it before the helper answers. */
-export function movedLocally(snapshot: Snapshot, id: number, column: string, index: number): Snapshot {
-  const tasks = snapshot.tasks.map((task) => ({ ...task }));
-  const moved = tasks.find((task) => task.id === id);
-  if (!moved) return snapshot;
-  const from = moved.column;
-  const order = (column: string) => tasks
-    .filter((task) => task.column === column && task.id !== id)
-    .sort((a, b) => a.place - b.place || a.id - b.id);
-  const into = order(column);
-  into.splice(Math.max(0, Math.min(index, into.length)), 0, moved);
-  if (from !== column) {
-    moved.column = column;
-    moved.rejected = "";
-    order(from).forEach((task, place) => (task.place = place));
-  }
-  into.forEach((task, place) => (task.place = place));
-  return { ...snapshot, tasks };
-}
-
-/** The tasks of one column, top first. */
-export function columnTasks(tasks: Task[], column: string): Task[] {
-  return tasks.filter((task) => task.column === column).sort((a, b) => a.place - b.place || a.id - b.id);
-}
-
-/** The tasks the board shows when it shows one project's alone ("" shows every project's). */
-export function shownTasks(tasks: Task[], project: string): Task[] {
-  return project ? tasks.filter((task) => task.project === project) : tasks;
-}
-
-/** Where a task let go at `index` among the cards shown of `column` goes among all the column's
- * tasks, while the board shows `project`'s alone: before the card it was let go before, or after the
- * last one shown. Counted, as the helper counts, without the task itself. */
-export function wholeIndex(tasks: Task[], column: string, project: string, id: number, index: number): number {
-  const others = columnTasks(tasks, column).filter((task) => task.id !== id);
-  if (!project) return Math.max(0, Math.min(index, others.length));
-  const shown = shownTasks(others, project);
-  if (!shown.length) return others.length;
-  if (index >= shown.length) return others.indexOf(shown[shown.length - 1]) + 1;
-  return others.indexOf(shown[Math.max(0, index)]);
-}
-export type Tone = "" | "busy" | "bad";
-/** One slot of the line along the top: `key` names it from one board to the next, `tail` is a short
- * part that changes by itself (a time), shown apart from the words, and `weight` its share of the
- * line's width, which never follows its words. */
-export type StripItem = { key: string; label: string; text: string; tail: string; tone: Tone; weight: number };
-
-/** Whether the page hears the helper, for the tag beside Managed: null while it does, and otherwise
- * whether it is trying again or has no key to try with. */
-export function linkState(live: boolean, lost: boolean): { text: string; tone: Tone } | null {
-  if (live) return null;
-  return lost ? { text: "Not connected", tone: "bad" } : { text: "Connecting…", tone: "busy" };
-}
-
-function item(key: string, label: string, text: string, tone: Tone, weight: number, tail = ""): StripItem {
-  return { key, label, text, tail, tone, weight };
-}
-
-/** The line along the top of the board, slot by slot, `now` in seconds: what has stopped first, then
- * resource owners and queued work
- * and the optional factory. */
-export function stripItems(strip: Strip, factory: Factory | null, now: number): StripItem[] {
-  const items: StripItem[] = [];
-  if (strip.stopped_because) {
-    items.push(item("helper", "Helper", `stopped: ${strip.stopped_because}. Reset it on its tray icon.`, "bad", 3));
-  }
-  for (const stopped of strip.stopped_checkouts) {
-    items.push(item(`stopped:${stopped.checkout}`, stopped.checkout, `stopped: ${stopped.why}`, "bad", 2));
-  }
-  for (const unclean of factory?.unclean ?? []) {
-    items.push(item(`unclean:${unclean.worktree}`, `Worktree ${unclean.worktree}`, `not given out: ${unclean.why}`, "bad", 2));
-  }
-
-  for (const [key, owner] of Object.entries(strip.resources)) {
-    if (key === "merge") continue;
-    const reports = Object.values(strip.reports ?? {}).filter((report) => report.resource === key);
-    const text = [owner || "available", ...reports.map((report) => report.summary)].join(" · ");
-    items.push(item("resource:" + key, key, text, owner ? "busy" : "", 3));
-  }
-
-  // One request's time stands apart from its words; with a merge or several, each says its own.
-  const alone = !strip.merging && strip.running.length === 1;
-  const doing = [
-    ...(strip.prompts ?? []).map((checkout) => `awaiting your decision in ${checkout}`),
-    ...(strip.activities ?? []).map((a) =>
-      `${a.plugin}.${a.tool} in ${a.worktree} · ${a.running ? "running" : "waiting to start"} · ${Math.max(0, Math.ceil(a.expires - now))} s left`),
-    ...(strip.merging ? [`merging ${strip.merging} into main`] : []),
-    ...strip.running.map((running) => `${running.what}: ${running.step}${alone ? "" : `, ${duration(now - running.since)}`}`),
-  ];
-  items.push(item("now", "Now", doing.join("; ") || "nothing", doing.length ? "busy" : "", 3,
-    alone ? duration(now - strip.running[0].since) : ""));
-
-  items.push(item("waiting", "Waiting", strip.waiting.length
-    ? strip.waiting.map((request) => `${request.what}: ${request.step} (${duration(now - request.since)})`).join("; ")
-    : "nothing", "", 2));
-
-  if (factory) {
-    const windows = Object.entries(factory.usage)
-      .filter(([, window]) => window.resets_at > now && window.utilization !== null)
-      .map(([name, window]) => `${name.replace(/_/g, "-")} ${Math.round(window.utilization! * 100)}%`);
-    let text = `${factory.running} of ${factory.most} sessions running, ${factory.held} of ${factory.pool} worktrees held`;
-    text += `, ${factory.model}`;
-    if (windows.length) text += `; usage ${windows.join(", ")}`;
-    if (factory.waiting_because) text += `; Ready waits because ${factory.waiting_because}`;
-    items.push(item("factory", "Factory", text, factory.running || factory.waiting_because ? "busy" : "", 4));
-  }
-  return items;
 }

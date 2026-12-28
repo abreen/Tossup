@@ -1,263 +1,137 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { page } from "./build";
+import { type Task, type Entry, historyItems, historyTime, videoMark, cardText, explain,
+  report, submittedReport, placeOf, waitingKind, waitingOrder, moved, projectColor, elapsed, clock } from "./board";
 
-import {
-  actionsFor,
-  activityText,
-  ago,
-  type Approval,
-  briefPreview,
-  clock,
-  columnTasks,
-  duration,
-  type Factory,
-  lastWord,
-  listCost,
-  linkState,
-  type FactoryTask,
-  madeFacts,
-  movedLocally,
-  money,
-  sentence,
-  modelWords,
-  shownTasks,
-  slotIndex,
-  type Snapshot,
-  type StripItem,
-  stripItems,
-  type Strip,
-  takenFacts,
-  usageLine,
-  type Task,
-  TICKER_HOLD,
-  TICKER_SPEED,
-  tickerOffset,
-  tokensWords,
-  wholeIndex,
-} from "./board";
+const task = (stage: Task["stage"], fields: Partial<Task> = {}): Task => ({
+  stage, id: 1, title: "Test", brief: "", tree: "", run: "", tip: "",
+  permissions: [], ...fields,
+});
+const permission = (request: object) => ({ id: 4, denial: "Keep the original.", request: JSON.stringify(request) });
 
-const TASK: Task = {
-  id: 7, title: "Make AUTO stop a climb", brief: "", column: "Working", place: 0, made_by: "you", made_at: 0,
-  changed_at: 0, project: "Atlas", model_choice: "", worktree: "3", branch: "factory/7-make-auto-stop-a-climb",
-  model: "Opus", agent: "claude", tokens: 0, overage_usd: 1.254,
-  question: "", queued: false, taken_at: 100, rejected: "",
-};
-const IDLE: FactoryTask = { run: null, discarding: null, approvals: [], insists: 0, log: [], recordings: [] };
-const ASKED: Approval = { id: 1, tool: "Bash", words: "Bash: git push", input: "{}", asked_at: 0, insisted: null, your_reason: "" };
-const RUNNING: FactoryTask = { ...IDLE, run: { activity: "running Show status", detail: "git status", since: 1000, started: 900, stopping: false } };
-
-describe("a taken task", () => {
-  test("offers what the helper allows in its column", () => {
-    expect(actionsFor(TASK, RUNNING)).toEqual(["stop"]);
-    expect(actionsFor({ ...TASK, queued: true }, IDLE)).toEqual(["stop"]);
-    const asking = { ...RUNNING, approvals: [ASKED] };
-    expect(actionsFor({ ...TASK, column: "Needs you" }, asking)).toEqual(["allow", "deny", "stop"]);
-    expect(actionsFor({ ...TASK, column: "Needs you", question: "Which?" }, IDLE)).toEqual(["reply"]);
-    expect(actionsFor({ ...TASK, column: "Review" }, IDLE)).toEqual(["merge", "send_back", "discard"]);
-    expect(actionsFor({ ...TASK, column: "Review", queued: true }, IDLE)).toEqual(["stop"]);
-    expect(actionsFor({ ...TASK, column: "Stuck" }, IDLE)).toEqual(["send_back", "discard"]);
-    expect(actionsFor({ ...TASK, column: "Review" }, { ...IDLE, discarding: 100 })).toEqual([]);
-    expect(actionsFor({ ...TASK, column: "Merging" }, RUNNING)).toEqual(["stop"]);
-    expect(actionsFor({ ...TASK, column: "Done", worktree: "" }, IDLE)).toEqual([]);
-    expect(actionsFor({ ...TASK, column: "Done", worktree: "C:/work" }, IDLE)).toEqual(["discard"]);
-    expect(actionsFor({ ...TASK, column: "Done", worktree: "" }, undefined)).toEqual([]);
-  });
-
-  test("says what its session is doing and for how long", () => {
-    expect(activityText(TASK, RUNNING, 1300)).toEqual({ text: "running Show status", tail: "5 min" });
-    expect(activityText(TASK, { ...RUNNING, run: { ...RUNNING.run!, stopping: true } }, 1010))
-      .toEqual({ text: "stopping", tail: "under a minute" });
-    expect(activityText({ ...TASK, queued: true }, IDLE, 0)).toEqual({ text: "waits for a free session", tail: "" });
-    expect(activityText({ ...TASK, column: "Review" }, { ...IDLE, discarding: 1000 }, 1130))
-      .toEqual({ text: "discarding its work", tail: "2 min" });
-    expect(activityText(TASK, IDLE, 0)).toBeNull();
-  });
-
-  test("its last word passes over the factory's lists", () => {
-    const entry = (id: number, kind: string, by: string) => ({ id, task_id: 7, at: id, kind, by, text: kind, files: [] });
-    expect(lastWord([entry(1, "taken", "factory"), entry(2, "done", "session"), entry(3, "recordings", "factory")])?.id).toBe(2);
-    expect(lastWord([entry(1, "taken", "factory")])).toBeUndefined();
-  });
-
-  test("its facts, cost and video times", () => {
-    expect(takenFacts(TASK)).toEqual(["worktree 3", "Opus", "~$1.25 over plan"]);
-    expect(takenFacts({ ...TASK, worktree: "", model: "", overage_usd: 0 })).toEqual([]);
-    expect(takenFacts(TASK, { ...IDLE, insists: 1 })).toEqual(["worktree 3", "Opus", "~$1.25 over plan", "insisted once"]);
-    expect(takenFacts(TASK, { ...IDLE, insists: 3 }).at(-1)).toBe("insisted 3 times");
-    expect(money(0.004)).toBe("under ~$0.01");
-    const backlog = { ...TASK, column: "Backlog", worktree: "", model: "", made_at: 700 };
-    expect(madeFacts(backlog, 1000)).toBe("you · 5 min ago · ~$1.25");
-    expect(madeFacts({ ...backlog, overage_usd: 0 }, 1000)).toBe("you · 5 min ago");
-    // Where the helper serves several projects a card says whose it is, and the model chosen for it.
-    expect(madeFacts({ ...backlog, overage_usd: 0, model: "GPT-6.3 Astra", model_choice: "gpt-6.3-astra" }, 1000, true))
-      .toBe("Atlas · GPT-6.3 Astra · you · 5 min ago");
-    const astra = { ...TASK, project: "Beacon", model: "GPT-6.3 Astra", agent: "codex", tokens: 184_300, overage_usd: 0 };
-    expect(takenFacts(astra, IDLE, true)).toEqual(["Beacon", "worktree 3", "GPT-6.3 Astra", "184k tokens"]);
-    expect(takenFacts(astra)).toEqual(["worktree 3", "GPT-6.3 Astra", "184k tokens"]);
-    expect([0, 640, 184_300, 999_800, 2_340_000].map(tokensWords)).toEqual(["", "640 tokens", "184k tokens", "1.0M tokens", "2.3M tokens"]);
-    // A task whose tokens are known in their parts says what it cost at list prices, what it wrote
-    // and how full its conversation is: never the sum of all it read, which counts the conversation
-    // again for every model call.
-    const usage = { fresh: 86_400, cached: 3_656_000, written: 13_700, calls: 52, context: 86_300, window: 0 };
-    const counted = { ...astra, tokens: 3_756_100, cost_usd: 4.539, usage };
-    expect(takenFacts(counted)).toEqual(["worktree 3", "GPT-6.3 Astra", "$4.54 list", "wrote 14k", "context 86k"]);
-    expect(takenFacts({ ...counted, overage_usd: 1.25, usage: { ...usage, window: 512_000 } }))
-      .toEqual(["worktree 3", "GPT-6.3 Astra", "$4.54 list", "wrote 14k", "context 86k of 512k", "~$1.25 over plan"]);
-    expect(usageLine(counted))
-      .toBe("52 model calls: read 86k new and 3.7M from the cache, wrote 14k. The conversation holds 86k tokens now.");
-    expect(usageLine({ ...counted, usage: { ...usage, calls: 1, context: 0 } }))
-      .toBe("1 model call: read 86k new and 3.7M from the cache, wrote 14k.");
-    expect(usageLine({ ...counted, usage: { ...usage, calls: 0, window: 1_000_000 } }))
-      .toBe("read 86k new and 3.7M from the cache, wrote 14k. The conversation holds 86k of 1.0M tokens now.");
-    expect([usageLine(astra), usageLine(TASK), listCost(0), listCost(0.004)]).toEqual(["", "", "", "under $0.01 list"]);
-    expect(sentence("Only a task in Review can be merged.")).toBe("Only a task in Review can be merged.");
-    expect(sentence("the helper answered 500 ")).toBe("the helper answered 500.");
-    expect(clock(9.741)).toBe("0:09");
-    expect(clock(125)).toBe("2:05");
-  });
+test("each task has one place on the board without changing its stage", () => {
+  const busy = task("Working", { permissions: [permission({ tool: "Read" })] });
+  expect([task("Review"), task("Stuck"), busy, task("Needs you")].map(placeOf)).toEqual(Array(4).fill("Needs you"));
+  expect(["Working", "Merging", "Ready", "Backlog", "Done"].map(stage => placeOf(task(stage as Task["stage"]))))
+    .toEqual(["Now", "Now", "Next", "Backlog", "Done"]);
+  expect(busy.stage).toBe("Working");
 });
 
-describe("a board that shows one project's tasks", () => {
-  const card = (id: number, project: string, place: number): Task => ({ ...TASK, id, project, column: "Ready", place });
-  // Ready, top to bottom: H1 G2 H3 G4 H5.
-  const tasks = [card(1, "Atlas", 0), card(2, "Beacon", 1), card(3, "Atlas", 2), card(4, "Beacon", 3), card(5, "Atlas", 4)];
-
-  test("shows that project's and keeps their order", () => {
-    expect(shownTasks(tasks, "Beacon").map((task) => task.id)).toEqual([2, 4]);
-    expect(shownTasks(tasks, "")).toEqual(tasks);
-  });
-
-  test("puts a card let go among the shown ones where that is among all of them", () => {
-    // Showing every project's, the place is the one it was let go at.
-    expect(wholeIndex(tasks, "Ready", "", 5, 1)).toBe(1);
-    expect(wholeIndex(tasks, "Ready", "", 5, 99)).toBe(4);
-    // Showing Beacon's (G2 G4): G4 let go above G2 goes before it; G2 let go below G4, after it.
-    expect(wholeIndex(tasks, "Ready", "Beacon", 4, 0)).toBe(1);
-    expect(wholeIndex(tasks, "Ready", "Beacon", 2, 1)).toBe(3);
-    // Showing Atlas's (H1 H3 H5): H5 let go between H1 and H3 goes before H3, after G2.
-    expect(wholeIndex(tasks, "Ready", "Atlas", 5, 1)).toBe(2);
-    // A column with none of the project's shown: it goes to the bottom.
-    expect(wholeIndex(tasks.filter((task) => task.project === "Atlas"), "Ready", "Beacon", 9, 0)).toBe(3);
-  });
+test("tasks waiting longest come first and new ones join at the end", () => {
+  const old = task("Review", { id: 1, changed: 10 }), later = task("Stuck", { id: 2, changed: 20 });
+  const first = waitingOrder([later, task("Done"), old], []);
+  expect(first.map(w => w.task.id)).toEqual([1, 2]);
+  // An older permission request that turns up now still goes last. A second wait counts as new.
+  const shown = first.map(w => w.key);
+  const request = task("Working", { id: 3, changed: 5, permissions: [permission({ tool: "Read" })] });
+  expect(waitingOrder([request, later, old], shown).map(w => w.task.id)).toEqual([1, 2, 3]);
+  expect(waitingOrder([later, { ...old, changed: 30 }], shown).map(w => w.task.id)).toEqual([2, 1]);
 });
 
-describe("a long line", () => {
-  // 90 px too long at 45 px a second: two seconds on the move between two holds.
-  const hold = TICKER_HOLD;
-  const travel = 90 / TICKER_SPEED;
-
-  test("stands still at its start, moves to its end, stands still there, and starts again", () => {
-    expect(tickerOffset(0, 90)).toBe(0);
-    expect(tickerOffset(hold - 0.01, 90)).toBe(0);
-    expect(tickerOffset(hold + travel / 2, 90)).toBeCloseTo(45);
-    expect(tickerOffset(hold + travel, 90)).toBeCloseTo(90);
-    expect(tickerOffset(hold + travel + hold - 0.01, 90)).toBe(90);
-    expect(tickerOffset(hold + travel + hold + 0.01, 90)).toBe(0);
-    expect(tickerOffset(2 * (hold + travel + hold) + hold + travel / 2, 90)).toBeCloseTo(45);
-  });
-
-  test("that fits never moves", () => {
-    expect(tickerOffset(5, 0)).toBe(0);
-    expect(tickerOffset(5, -20)).toBe(0);
-  });
+test("a dropped card lands at its place among its new stage", () => {
+  const tasks = [task("Backlog", { id: 1 }), task("Ready", { id: 2 }), task("Backlog", { id: 3 }), task("Ready", { id: 4 })];
+  const ready = (list: Task[]) => list.filter(t => t.stage === "Ready").map(t => t.id);
+  expect(ready(moved(tasks, 1, "Ready", 1))).toEqual([2, 1, 4]);
+  expect(ready(moved(tasks, 1, "Ready", 2))).toEqual([2, 4, 1]);
+  expect(ready(moved(tasks, 4, "Ready", 0))).toEqual([4, 2]);
+  expect(tasks[0].stage).toBe("Backlog");
 });
 
-describe("times", () => {
-  test("a span is said in a word or two", () => {
-    expect(duration(12)).toBe("under a minute");
-    expect(duration(60)).toBe("1 min");
-    expect(duration(59 * 60 + 59)).toBe("59 min");
-    expect(duration(3600)).toBe("1 h");
-    expect(duration(47 * 3600)).toBe("47 h");
-    expect(duration(48 * 3600)).toBe("2 days");
-  });
-
-  test("a moment is said as how long ago", () => {
-    expect(ago(5)).toBe("just now");
-    expect(ago(300)).toBe("5 min ago");
-  });
+test("a project's color comes from its name", () => {
+  expect(["Breakwater", "Tossup", "Pier"].map(projectColor)).toEqual(["green", "red", "blue"]);
 });
 
-describe("a card's brief", () => {
-  test("shows its first lines, blank ones left out", () => {
-    expect(briefPreview("One\n\n  Two  \r\nThree")).toBe("One\nTwo\nThree");
-    expect(briefPreview("One\nTwo\nThree\nFour")).toBe("One\nTwo\nThree…");
-    expect(briefPreview("")).toBe("");
-  });
-
-  test("is cut short when a line is long", () => {
-    const shown = briefPreview("word ".repeat(100));
-    expect(shown.endsWith("…")).toBe(true);
-    expect(shown.length).toBeLessThanOrEqual(221);
-  });
+test("a merge is timed from its own start", () => {
+  const now = Date.now() / 1000;
+  expect(elapsed(task("Merging", { started: now - 7200, merging: now - 130 }))).toBe("2 min");
+  expect(elapsed(task("Working", { started: now - 3700 }))).toBe("1 hr 1 min");
+  expect(elapsed(task("Merging"))).toBe("");
 });
 
-describe("dragging a card", () => {
-  // A lane of four cards 20 high, 10 apart: their middles are 10, 40, 70 and 100.
-  const lane = [0, 30, 60, 90].map((top) => ({ left: 0, top, width: 200, height: 20 }));
-  // A grid of three cards a row, 100 wide and 50 high with 10 between: five cards, two rows.
-  const grid = [0, 1, 2, 3, 4].map((at) => ({ left: (at % 3) * 110, top: Math.floor(at / 3) * 60, width: 100, height: 50 }));
-
-  test("in a lane, lands before the first card whose middle is below the pointer", () => {
-    expect(slotIndex(lane, 50, 0, false)).toBe(0);
-    expect(slotIndex(lane, 50, 11, false)).toBe(1);
-    expect(slotIndex(lane, 50, 69, false)).toBe(2);
-    expect(slotIndex(lane, 50, 500, false)).toBe(4);
-    expect(slotIndex([], 50, 500, false)).toBe(0);
-  });
-
-  test("in a grid, lands in reading order: rows above, then cards to the left in the pointer's row", () => {
-    expect(slotIndex(grid, 10, 10, true)).toBe(0);
-    expect(slotIndex(grid, 60, 10, true)).toBe(1);
-    expect(slotIndex(grid, 300, 10, true)).toBe(3);
-    // In the gap between the rows, the row above is passed.
-    expect(slotIndex(grid, 10, 55, true)).toBe(3);
-    expect(slotIndex(grid, 170, 70, true)).toBe(5);
-    expect(slotIndex(grid, 10, 70, true)).toBe(3);
-    // Past the last card, at the end.
-    expect(slotIndex(grid, 300, 90, true)).toBe(5);
-    expect(slotIndex(grid, 10, 400, true)).toBe(5);
-  });
-
-  const card = (id: number, column: string, place: number): Task => ({ ...TASK, id, column, place, rejected: "" });
-  const snapshot = (tasks: Task[]): Snapshot => ({ columns: [], users_columns: [], projects: ["Atlas"], models: [], tasks, strip: {} as Strip, factory: null,
-                                                  factory_tasks: {} });
-
-  test("is shown where it was let go before the helper answers", () => {
-    const board = snapshot([card(1, "Backlog", 0), { ...card(2, "Backlog", 1), rejected: "No brief." }, card(3, "Backlog", 2),
-                            card(4, "Ready", 0)]);
-    const up = movedLocally(board, 2, "Ready", 0);
-    expect(columnTasks(up.tasks, "Ready").map((task) => task.id)).toEqual([2, 4]);
-    expect(columnTasks(up.tasks, "Backlog").map((task) => [task.id, task.place])).toEqual([[1, 0], [3, 1]]);
-    expect(up.tasks.find((task) => task.id === 2)!.rejected).toBe("");
-    expect(board.tasks.find((task) => task.id === 2)!.column).toBe("Backlog");
-    const along = movedLocally(board, 1, "Backlog", 2);
-    expect(columnTasks(along.tasks, "Backlog").map((task) => task.id)).toEqual([2, 3, 1]);
-    expect(along.tasks.find((task) => task.id === 2)!.rejected).toBe("No brief.");
-  });
+test("permission previews leave full commands and context for the actual decision", () => {
+  const original = { tool: "Bash", input: { command: "python check.py", description: "Check the build." }, id: "private" };
+  const item = permission(original);
+  expect(waitingKind(task("Working", { permissions: [item] }))).toBe("Permission");
+  expect(explain(item).details).toBe("Bash\npython check.py");
+  const timed = permission({ tool: "Bash", input: { ...original.input, timeout: 600000 } });
+  expect(explain(timed).parts).toEqual([
+    { label: "Command", text: "python check.py", code: true }, { label: "Time limit", text: "10 minutes" }]);
+  const retry = permission({ original, appeal: "It works on a copy." });
+  expect(explain(retry)).toMatchObject({ insisted: true, explanation: "It works on a copy.", denial: item.denial });
+  expect(waitingKind(task("Working", { permissions: [retry] }))).toBe("Insisting");
 });
 
-describe("the board's own tag", () => {
-  test("says something only while the page does not hear the helper", () => {
-    expect(linkState(true, false)).toBeNull();
-    expect(linkState(false, false)).toEqual({ text: "Connecting…", tone: "busy" });
-    expect(linkState(false, true)).toEqual({ text: "Not connected", tone: "bad" });
-  });
+test("structured permissions preserve scope, working directory, and nested values", () => {
+  const item = permission({ method: "item/permissions/requestApproval", details: {
+    threadId: "hidden", reason: "Run the tests", cwd: "C:\\Work", permissions: { network: false, write: ["one", "two"] },
+  }});
+  const request = explain(item);
+  expect(request.summary).toBe("Run the tests");
+  expect(request.details).toContain("Cwd: C:\\Work");
+  expect(request.details).toContain("Permissions / Network: false");
+  expect(request.details).toContain("Write / 2: two");
+  expect(request.details).not.toContain("hidden");
+  expect(explain(permission({ name: "Save", rawInput: { file: "clip.mp4" } })).details).toBe("File: clip.mp4");
 });
 
-describe("shared resources", () => {
-  const status: Strip = {
-    helper:"Tossup", managed:true, merging:null, running:[], waiting:[],
-    stopped_because:null, stopped_checkouts:[], resources:{counter:"one", renderer:""},
-  };
-  test("shows the current worktree next to its resource", () => {
-    const items=stripItems(status,null,42);
-    expect(items.find(x=>x.label==="counter")?.text).toBe("one");
-    expect(items.find(x=>x.label==="renderer")?.text).toBe("available");
-  });
-  test("keeps a global stop visible", () => {
-    expect(stripItems({...status,stopped_because:"crash"},null,42)[0].tone).toBe("bad");
-  });
-  test("shows the active merge turn", () => {
-    expect(stripItems({...status,merging:"two"},null,42).find(x=>x.key==="now")?.text).toContain("two");
-  });
+test("card text shortens paths without hiding errors or changing the report", () => {
+  expect(cardText("Check C:\\work\\app\\test.log and /tmp/demo/out.txt")).toBe("Check test.log and out.txt");
+  expect(cardText("Check C:\\My Projects\\Demo\\fog test.log")).toBe("Check fog test.log");
+  for (const text of ["Support tcp/udp/icmp", "Fix input/output/timing", "See https://example.com/docs/page"]) {
+    expect(cardText(text)).toBe(text);
+  }
+  expect(report(task("Stuck", { outcome: "Stuck Commit open edits", report: "Review old" }))).toBe("Commit open edits");
+  expect(report(task("Backlog", { report: "Backlog No files", reported: 1, edited: 2 }))).toBe("");
+  expect(report(task("Backlog", { report: "Backlog No files", reported: 2, edited: 1 }))).toBe("No files");
+  expect(report(task("Needs you", { report: "Needs you Where?" }))).toBe("Where?");
+});
+
+test("history keeps agent writing distinct from actions, including identical words", () => {
+  const row = (author: string, body: string): Entry => ({ author, body, at: 1, id: 1 });
+  const rows = [
+    row("factory", "Merging"), row("factory", "Started"), row("operator", "Resume Keep the lock."),
+    row("factory", "Needs you "), row("worker", "Needs you Keep the lock?"),
+    row("worker", "Note Created"), row("assistant", "Started"),
+    row("operator", "Ready "), row("agent", "Created"),
+  ];
+  expect(historyItems(rows).map(({ label, message }) => [label, message])).toEqual([
+    ["", "Agent resumed work"], ["Your reply", "Keep the lock."],
+    ["", "Waiting for your answer"], ["Agent question", "Keep the lock?"],
+    ["Agent note", "Created"], ["Agent", "Started"],
+    ["", "You added the task to the queue"], ["", "Agent created the task"],
+  ]);
+  expect(historyItems([row("operator", "Created")])[0].message).toBe("You created the task");
+  expect(historyItems([row("operator", "Resume Retry"), row("factory", "Review ")])[0].label)
+    .toBe("Your instructions");
+});
+
+test("history clock drops whole-hour minutes and keeps midnight and noon distinct", () => {
+  const time = (hour: number, minute: number) => historyTime(new Date(2026, 11, 27, hour, minute));
+  expect(time(0, 0)).toBe("12 am");
+  expect(time(12, 0)).toBe("12 pm");
+  expect(time(9, 0)).toBe("9 am");
+  expect(time(23, 51)).toBe("11:51 pm");
+  expect(time(14, 5)).toBe("2:05 pm");
+});
+
+test("the newest submission remains the report when notes follow it", () => {
+  const entries = ["Note Extra context", "Review Latest pass", "Review First pass"]
+    .map((body, i) => ({ author: "worker", body, at: 3 - i, id: 3 - i }));
+  expect(submittedReport(entries)).toBe("Latest pass");
+  expect(submittedReport(entries.slice(0, 1))).toBe("");
+});
+
+test("recording times read as minutes and seconds", () => {
+  expect([9.741, 125].map(clock)).toEqual(["0:09", "2:05"]);
+});
+
+test("recording marks retain fractional seconds and plain labels", () => {
+  expect(videoMark("8.25 View returned")).toEqual({ seconds: 8.25, text: "View returned" });
+  expect(videoMark("0 Start")).toEqual({ seconds: 0, text: "Start" });
+  expect(videoMark("Camera locked")).toBeNull();
+});
+
+test("the packaged page is built from this source", async () => {
+  const lines = (text: string) => text.replaceAll("\r\n", "\n");
+  expect(lines(await Bun.file(import.meta.dir + "/../tossup/board.html").text()) === lines(await page())).toBe(true);
 });

@@ -16,15 +16,13 @@ Item, Menu = pystray.MenuItem, pystray.Menu
 
 
 def board_icon():
-    image = Image.new("RGB", (256, 256), "#009c9f")
+    # The logo in the board's header, in white: its lines are 5 wide in a square of 22.3.
+    scale = 256 / 22.3
+    image = Image.new("RGBA", (256, 256), (255, 255, 255, 0))
     draw = ImageDraw.Draw(image)
-    for i, h in enumerate((0.46, 0.32, 0.40)):
-        x = 256 * (0.25 + i * (0.4 / 3 + 0.05))
-        draw.rounded_rectangle(
-            (x, 256 * 0.27, x + 256 * 0.4 / 3, 256 * (0.27 + h)),
-            radius=256 * 0.035,
-            fill="white",
-        )
+    for line in (((0, 3.1), (11, 3.1)), ((11, 3.1), (11, 21.7)), ((11, 3.1), (20.5, 12.7))):
+        draw.line([(x * scale, y * scale) for x, y in line], fill="white", width=round(5 * scale))
+    draw.circle((11 * scale, 3.1 * scale), 2.5 * scale, fill="white")
     return image.resize((64, 64), Image.Resampling.LANCZOS)
 
 

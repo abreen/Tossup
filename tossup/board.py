@@ -499,7 +499,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 if hasattr(app, "conflicts") and app.conflicts(tree):
                     raise Refused("Close the application first")
             if git(tree, "status", "--porcelain", "--untracked-files=all"):
-                raise Refused("Commit or move open edits before discarding")
+                raise Refused("The worktree has uncommitted edits.")
             listed = git(tree, "status", "--porcelain", "--ignored", "-z").split("\0")
             ignored = sorted(n.removeprefix("!! ") for n in listed if n)
             if ignored and confirmed != ignored:
@@ -566,6 +566,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 ],
             )
             db.execute("UPDATE tasks SET stage='Merging' WHERE id=?", (task,))
+            self.log(db, task, "factory", "Merging")
         try:
             tree = Path(r["tree"])
             project = self.projects.find(tree)

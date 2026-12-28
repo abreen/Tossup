@@ -1,58 +1,52 @@
-import { clock } from "./board";
+import { type Attachment, type Board, type Entry, type Permission, type Tab, type Task, tabs, placeOf, waitingOrder,
+  waitingKind, moved, projectColor, report, submittedReport, elapsed, cardText, explain, historyItems, historyTime } from "./board";
+import { carousel } from "./carousel";
+import { button, byId, el } from "./dom";
 import { CardDrag, type Drop } from "./drag";
-import { type Board, type Tab, type Task, type Entry, type Attachment, type Permission,
-  tabs, tabOf, startTab, report, submittedReport, waiting, elapsed, cardText, explain,
-  historyItems, historyTime, videoMark } from "./fresh";
+import { type Clip, recordings, releaseRecordings } from "./recordings";
 
-function byId<T extends HTMLElement = HTMLElement>(id: string) {
-  return document.getElementById(id) as T;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = "", cls = "") {
-  const node = document.createElement(tag);
-  node.className = cls;
-  node.textContent = text;
-  return node;
-}
-
-function button(text: string, cls: string, click: () => void) {
-  const node = el("button", text, cls);
-  node.type = "button";
-  node.onclick = click;
-  return node;
-}
-
-const cards = byId("cards"), panel = byId("task"), nav = byId("tabs");
-const dialog = byId<HTMLDialogElement>("editor");
-const edit = byId<HTMLFormElement>("edit"), decide = byId<HTMLFormElement>("decide");
-const title = byId<HTMLInputElement>("title"), description = byId<HTMLTextAreaElement>("description");
-const save = byId<HTMLButtonElement>("save"), move = byId<HTMLButtonElement>("move");
-const remove = byId<HTMLButtonElement>("remove"), create = byId<HTMLButtonElement>("new-task");
-const reason = byId<HTMLTextAreaElement>("reason"), yes = byId<HTMLButtonElement>("yes");
+const cards = byId("cards"), panel = byId("task"), nav = byId("tabs"), needs = byId("needs");
+const waitingRow = byId("waiting"), queue = byId("queue"), running = byId("running"), next = byId("next");
+const toggle = byId<HTMLButtonElement>("toggle"), create = byId<HTMLButtonElement>("new-task");
 
 const tokenKey = "tossup-board-token";
 if (location.hash.length > 1) {
   localStorage.setItem(tokenKey, location.hash.slice(1));
   history.replaceState(null, "", location.pathname + location.search);
 }
+history.scrollRestoration = "manual";
 const token = localStorage.getItem(tokenKey);
 let project = new URLSearchParams(location.search).get("project");
 let board: Board | null = null;
 let tab: Tab = "Backlog";
-let editing: Task | null = null;
-let viewing: Task | null = null;
+let viewing: Task | "new" | null = null;
 let connected = false, saving = false, expired = !token;
 let revision = 0, signature = "", viewedSignature = "";
 let returnY = 0;
-const drag = new CardDrag(() => [cards], () => {}, dropped);
+let shownWaiting: string[] = [];
+let refused: { task: number; text: string } | null = null;
+// Unsaved words, by field. They stay until they are saved or sent, through a reload too.
+const draftKey = (field: string) => "tossup-draft:" + project + ":" + field;
+const drafts = {
+  get: (field: string) => sessionStorage.getItem(draftKey(field)),
+  has: (field: string) => drafts.get(field) !== null,
+  set: (field: string, text: string) => sessionStorage.setItem(draftKey(field), text),
+  delete: (field: string) => sessionStorage.removeItem(draftKey(field)),
+};
+const drag = new CardDrag(() => tab === "Backlog" && !viewing ? [next, cards] : [next], lifted, dropped);
 
-function errorNode() {
-  const area = dialog.open ? (decide.hidden ? edit : decide) : viewing ? panel : null;
-  return area?.querySelector<HTMLElement>(".error") ?? byId("status");
-}
-
-function fail(error: unknown) {
-  errorNode().textContent = error instanceof Error ? error.message : String(error);
+/** The page has nothing to show without a board, so the reason takes its place. An open task stays in
+ * the browser's history and opens again with the board. */
+function unavailable(text: string) {
+  clearTask();
+  viewing = board = null;
+  signature = "";
+  setQueue(false);
+  drawConnection();
+  needs.hidden = panel.hidden = true;
+  cards.hidden = false;
+  cards.className = "empty";
+  cards.replaceChildren(el("p", text));
 }
 
 async function api(op = "", args: object = {}) {
@@ -62,24 +56,32 @@ async function api(op = "", args: object = {}) {
     method: op ? "POST" : "GET", cache: "no-store",
     headers: { "x-tossup": token, "content-type": "application/json" },
     body: op ? JSON.stringify({ op, ...args }) : undefined,
+  }).catch(() => {
+    connected = false;
+    throw Error("Not connected");
   });
+  connected = true;
   if (result.status === 403) {
     expired = true;
     if (localStorage.getItem(tokenKey) === token) localStorage.removeItem(tokenKey);
-    dialog.close();
-    closeTask();
-    cards.replaceChildren();
-    nav.replaceChildren();
-    board = null;
-    byId("status").textContent = "Open the board again from the Tossup tray.";
+    unavailable("Open the board again from the Tossup tray.");
   }
-  if (!result.ok) throw Error(await result.json());
+  if (!result.ok) throw Error(await result.json().catch(() => "Tossup had a problem."));
   return op === "Preview" ? result.blob() : result.json();
 }
 
+// A refresh replaces the cards, so it waits while one is pressed, dragged or being saved.
+let pressed = false;
+window.addEventListener("pointerdown", event => {
+  pressed = event.button === 0 && !!(event.target as Element).closest?.("button");
+}, true);
+for (const type of ["pointerup", "pointercancel", "blur"]) window.addEventListener(type, () => { pressed = false; }, true);
+const busy = () => pressed || saving || drag.active;
+
 async function refresh() {
-  if (expired || drag.active) return;
-  const seq = ++revision;
+  if (expired || busy()) return;
+  const seq = ++revision, returning = !connected;
+  let data: Board;
   try {
     // Old shortcuts have no project. Resolve one board and give it its own URL.
     if (!project) {
@@ -89,332 +91,502 @@ async function refresh() {
       if (!project) throw Error("Register a project in the Tossup tray.");
       history.replaceState(null, "", "/?project=" + encodeURIComponent(project!));
     }
-    const data: Board = await api();
-    if (seq !== revision || drag.active) return;
-    if (!connected) errorNode().textContent = "";
-    connected = true;
-    const next = JSON.stringify(data);
-    if (next !== signature) {
-      if (!board) tab = startTab(data.tasks);
-      board = data;
-      signature = next;
-      render();
-    }
-    create.disabled = !!data.project.archived;
-    if (viewing) await loadTask(viewing.id);
+    data = await api();
   } catch (error) {
-    if (seq !== revision || expired) return;
-    connected = false;
-    create.disabled = true;
-    fail(error instanceof TypeError ? "Not connected" : error);
+    // Without a connection the board stays on screen. A refusal means there is no board.
+    if (seq === revision && !expired && (connected || !board)) unavailable((error as Error).message);
+    return;
+  } finally {
+    drawConnection();
   }
+  if (seq !== revision || busy()) return;
+  const first = !board, latest = JSON.stringify(data);
+  if (latest !== signature) {
+    // The refresh right after a refused move keeps the reason on its card. Later news replaces it.
+    if (signature || returning) refused = null;
+    board = data;
+    render();
+    signature = latest;
+  }
+  if (first) followHistory();
+  if (viewing && viewing !== "new") await loadTask(viewing.id);
+}
+
+function drawConnection() {
+  const offline = !connected && !!board;
+  toggle.disabled = !board;
+  create.disabled = !connected || !board || !!board.project.archived;
+  create.classList.toggle("offline", offline);
+  create.querySelector("span")!.textContent = offline ? "Offline" : "New task";
 }
 
 async function listen() {
   while (!expired) {
-    await refresh();
+    await refresh().catch(console.error);
     await new Promise(resolve => setTimeout(resolve, 1500));
   }
 }
 
-async function change(op: string, args: object, done: (result: any) => void) {
+/** Send one change. A refusal is reported to `failed`, which shows it where the change was made. */
+async function change(op: string, args: object, done: (result: any) => void, failed: (text: string) => void) {
   if (saving) return;
-  if (!connected) return fail("Not connected");
-  errorNode().textContent = "";
+  failed("");
   saving = true;
   document.body.classList.add("saving");
+  let result: any, problem = "";
   try {
-    const result = await api(op, args);
-    if (viewing) dialog.close();
-    done(result);
+    result = await api(op, args);
   } catch (error) {
-    if (dialog.open && !decide.hidden && !reason.value) cancelDecision();
-    if (!expired) fail(error);
-  } finally {
-    saving = false;
-    document.body.classList.remove("saving");
-    await refresh();
+    problem = (error as Error).message;
   }
+  saving = false;
+  document.body.classList.remove("saving");
+  if (expired) return;
+  if (problem) failed(problem);
+  else done(result);
+  await refresh();
 }
 
-function select(next: Tab) {
+// ---- The board
+
+function select(name: Tab) {
   if (saving) return;
-  if (viewing) return leave(() => select(next));
-  tab = next;
-  byId("status").textContent = "";
+  const same = tab === name && !!viewing;
+  tab = name;
+  if (viewing) closeTask();
+  if (same) return;
   render();
   window.scrollTo(0, 0);
 }
 
 for (const name of tabs) {
   const item = button("", "", () => select(name));
-  if (name === "Ready" || name === "Backlog") item.dataset.drop = name;
-  item.append(el("span", name), el("span", "", "count"));
+  const label = el("span", name);
+  label.dataset.label = name;
+  item.append(label, el("i"));
   nav.append(item);
+}
+
+function setCount(parent: Element, count: number) {
+  parent.querySelector("i")!.textContent = count ? String(count) : "";
 }
 
 function render() {
   if (!board) return;
+  const { tasks } = board;
+  drawConnection();
+  document.documentElement.className = projectColor(board.project.name);
   byId("project").textContent = board.project.name;
   document.title = board.project.name + " — Tossup";
-  create.classList.toggle("primary", tab === "Backlog");
-  const tasks = board.tasks;
+  const at = (place: string) => tasks.filter(t => placeOf(t) === place);
+  const now = at("Now"), after = at("Next");
   tabs.forEach((name, i) => {
-    const count = tasks.filter(t => tabOf(t) === name).length;
-    const item = nav.children[i];
-    item.lastElementChild!.textContent = count ? String(count) : "";
-    item.setAttribute("aria-pressed", String(name === tab));
+    setCount(nav.children[i], at(name).length);
+    nav.children[i].setAttribute("aria-pressed", String(!viewing && name === tab));
   });
+  setCount(toggle, now.length + after.length);
+
+  const focused = document.activeElement as HTMLElement;
+  const focusedIn = focused?.dataset.task && focused.parentElement;
+  running.hidden = !now.length;
+  running.lastElementChild!.replaceChildren(...now.map(runningCard));
+  byId("upcoming").classList.toggle("idle", !after.length);
+  byId("empty").hidden = !!(now.length || after.length);
+  next.replaceChildren(...after.map((task, i) => taskCard(task, i, next)));
+
   cards.hidden = !!viewing;
   panel.hidden = !viewing;
-  if (viewing) return;
-  const focused = (document.activeElement as HTMLElement)?.dataset.task;
-  const grid = tab === "Backlog" || tab === "Done" || tab === "Needs you";
-  cards.className = (grid ? "grid " : "") + tab.split(" ")[0].toLowerCase();
-  cards.dataset.column = tab;
-  cards.setAttribute("aria-label", tab);
-  const shown = tasks.filter(t => tabOf(t) === tab);
-  cards.replaceChildren(...shown.map(card));
-  if (focused) cards.querySelector<HTMLElement>('[data-task="' + focused + '"]')?.focus({ preventScroll: true });
+  drawWaiting(tasks);
+  if (!viewing) {
+    cards.className = "grid";
+    cards.dataset.column = tab;
+    cards.setAttribute("aria-label", tab);
+    cards.replaceChildren(...at(tab).map((task, i) => tab === "Backlog" ? taskCard(task, i, cards) : doneCard(task)));
+  }
+  if (focusedIn) focusCard(focused.dataset.task!, focusedIn);
 }
 
-function card(task: Task, index: number) {
-  const editable = tab === "Backlog" || tab === "Ready";
-  const node = button("", "card title " + tab.split(" ")[0].toLowerCase(),
-    () => editable ? openEditor(task) : openTask(task));
+function focusCard(id: string | number, within: ParentNode = document) {
+  within.querySelector<HTMLElement>('[data-task="' + id + '"]')?.focus({ preventScroll: true });
+}
+
+function cardFor(task: Task, cls: string) {
+  const node = button("", "card " + cls, () => openTask(task));
   node.dataset.task = String(task.id);
-  const name = el("span", cardText(task.title), "name");
-  if (tab === "Needs you") {
-    const { kind, text } = waiting(task);
-    node.append(el("span", kind, kind === "Stuck" ? "danger" : "muted"), name);
-    if (text) node.append(el("span", cardText(text), "excerpt"));
-  } else if (tab === "Working") {
-    const detail = el("span", "", "time");
-    detail.append(el("span", task.stage, "muted"), el("span", elapsed(task)));
-    node.append(name, detail);
-  } else if (tab === "Backlog") {
-    const heading = el("span");
-    heading.append(el("span", String(task.id), "task-number"), name);
-    node.append(heading);
-    const excerpt = cardText(task.brief).trim();
-    if (excerpt) node.append(el("span", excerpt, "backlog-excerpt"));
-    const rejection = report(task);
-    if (rejection) node.append(el("span", cardText(rejection), "rejection"));
-  } else {
-    if (tab === "Ready") node.append(el("span", String(index + 1), "position"));
-    node.append(name);
-  }
-  if (editable) {
-    drag.attach(node, task.id, tab, index);
-    node.onkeydown = event => {
-      const step = ({ ArrowUp: -1, ArrowDown: 1, ArrowLeft: -1, ArrowRight: 1 } as Record<string, number>)[event.key];
-      if (!event.altKey || !step) return;
-      event.preventDefault();
-      if (index + step >= 0 && index + step < cards.children.length) place(task.id, index + step);
-    };
-  }
   return node;
 }
 
-function dropped(drop: Drop | null) {
-  render();
-  if (!drop) return;
-  if (drop.from === drop.to) place(drop.id, drop.index);
-  else void change(drop.to, { task: drop.id, expected_stage: drop.from }, () => { tab = drop.to as Tab; });
+function nameAndNumber(task: Task) {
+  const line = el("span", "", "line");
+  line.append(el("span", task.title, "name"), el("span", String(task.id), "number"));
+  return line;
 }
 
-function place(task: number, index: number) {
-  void change("Place", { task, project_index: index, expected_stage: tab }, () => {});
-}
-
-// Switch forms in place so a confirmation never covers another dialog.
-let draftScroll = 0;
-let draftFocus: HTMLElement | null = null;
-
-function showForm(form: HTMLFormElement, label: string) {
-  edit.hidden = form !== edit;
-  decide.hidden = form !== decide;
-  dialog.setAttribute("aria-label", label);
-  if (!dialog.open) dialog.showModal();
-  dialog.scrollTop = 0;
-}
-
-function ask(heading: string, message: string, action: string, accept: (value: string) => void,
-             dangerous = false, input = false) {
-  byId("decision-title").textContent = heading;
-  byId("message").textContent = message;
-  reason.hidden = !input;
-  reason.required = input;
-  reason.value = "";
-  yes.className = dangerous ? "destructive" : "primary";
-  yes.textContent = action;
-  yes.disabled = input;
-  reason.oninput = () => yes.disabled = !reason.value.trim();
-  decide.onsubmit = event => {
+function taskCard(task: Task, index: number, list: HTMLElement) {
+  const node = cardFor(task, "full");
+  node.append(nameAndNumber(task));
+  const problem = refused?.task === task.id ? refused.text : "";
+  const feedback = report(task);
+  const text = problem || cardText(task.stage === "Backlog" && feedback || task.brief).trim();
+  if (text) node.append(el("span", text, "excerpt" + (problem ? " error" : feedback && task.stage === "Backlog" ? " feedback" : "")));
+  drag.attach(node, task.id, task.stage, index);
+  node.onkeydown = event => {
+    const across = getComputedStyle(list).gridTemplateColumns.split(" ").length;
+    const step = ({ ArrowUp: -across, ArrowDown: across, ArrowLeft: -1, ArrowRight: 1 } as Record<string, number>)[event.key];
+    if (!event.altKey || !step) return;
     event.preventDefault();
-    if (!saving) accept(reason.value.trim());
+    if (index + step >= 0 && index + step < list.children.length) {
+      place({ id: task.id, from: task.stage, fromIndex: index, to: task.stage, index: index + step });
+    }
   };
-  decide.querySelector(".error")!.textContent = "";
-  if (dialog.open && !edit.hidden) {
-    draftScroll = dialog.scrollTop;
-    draftFocus = document.activeElement as HTMLElement;
-  }
-  showForm(decide, heading);
-  (input ? reason : byId("no")).focus();
+  return node;
 }
 
-function cancelDecision() {
-  if (viewing) return dialog.close();
-  showForm(edit, editing?.title ?? "New task");
-  dialog.scrollTop = draftScroll;
-  draftFocus?.focus({ preventScroll: true });
+function runningCard(task: Task) {
+  const node = cardFor(task, "now");
+  const state = el("span", "", "line");
+  state.append(el("span", task.stage, "state"), el("span", String(task.id), "number"));
+  const time = el("span", elapsed(task), "elapsed");
+  time.dataset.elapsed = String(task.id);
+  node.append(state, el("span", task.title, "name"), time);
+  return node;
 }
 
-byId("no").onclick = () => { if (!saving) cancelDecision(); };
-function dismissDialog(event: Event) {
-  event.preventDefault();
-  if (saving) return;
-  if (decide.hidden) cancelEdit();
-  else cancelDecision();
-}
-dialog.oncancel = dismissDialog;
-
-function openEditor(task: Task | null) {
-  if (saving) return;
-  if (viewing) return leave(() => openEditor(task));
-  editing = task;
-  byId("editor-title").hidden = !!task;
-  title.value = task?.title ?? "";
-  description.value = task?.brief ?? "";
-  byId("rejected").textContent = task ? report(task) : "";
-  byId("edit-extra").replaceChildren(...(task ? [historySection(task)] : []));
-  edit.querySelector(".error")!.textContent = "";
-  remove.hidden = !task || (!!task.tree && task.stage === "Ready");
-  remove.textContent = task?.tree ? "Discard…" : "Delete…";
-  save.textContent = task ? "Save" : "Add to Backlog";
-  save.classList.toggle("primary", !task);
-  move.hidden = !task;
-  move.textContent = task?.stage === "Ready" ? "Move to Backlog" : "Move to Ready";
-  showForm(edit, task?.title ?? "New task");
-  if (matchMedia("(pointer: fine)").matches) title.focus();
-  else {
-    title.setSelectionRange(0, 0);
-    title.scrollLeft = 0;
-  }
+function doneCard(task: Task) {
+  const node = cardFor(task, "done");
+  node.append(el("span", task.title, "name"));
+  return node;
 }
 
-edit.onsubmit = event => {
-  event.preventDefault();
-  if (!title.value.trim()) return fail("Enter a title.");
-  const task = editing;
-  const fields = { title: title.value.trim(), brief: description.value };
-  if (!task) return void change("Add", { ...fields, project }, () => {
-    dialog.close();
-    tab = "Backlog";
-  });
-  const target = task.stage === "Ready" ? "Backlog" : "Ready";
-  const moving = (event as SubmitEvent).submitter === move;
-  void change(moving ? target : "Edit", { task: task.id, expected_stage: task.stage, ...fields }, () => {
-    dialog.close();
-    if (moving) tab = target;
-  });
-};
-
-function cancelEdit() {
-  if (saving) return;
-  if (title.value !== (editing?.title ?? "") || description.value !== (editing?.brief ?? "")) {
-    ask("Close without saving?", "Your changes will be lost.", "Close without saving", () => dialog.close(), true);
-  } else dialog.close();
-}
-
-byId("cancel").onclick = cancelEdit;
-create.onclick = () => openEditor(null);
-remove.onclick = () => {
-  const task = editing!;
-  if (task.tree) return discard(task);
-  ask("Permanently delete “" + task.title + "”?", "", "Delete",
-    () => void change("Delete", { task: task.id, expected_stage: task.stage }, () => dialog.close()), true);
-};
-
-function discard(task: Task) {
-  function submit(confirmed?: string[]) {
-    void change("Discard", { task: task.id, confirmed, expected_stage: task.stage }, (ignored: string[] | null) => {
-      if (ignored) {
-        ask("Delete the ignored files too?", "Discarding this task will permanently delete these items. Git has no copy of them.\n\n" +
-          ignored.join("\n"), "Delete and discard", () => submit(ignored), true);
-      } else if (dialog.open) dialog.close();
-      else closeTask();
+function place(drop: Drop) {
+  if (!board || saving) return;
+  const from = board.tasks;
+  refused = null;
+  board = { ...board, tasks: moved(from, drop.id, drop.to as Task["stage"], drop.index) };
+  signature = "";
+  render();
+  void change(drop.from === drop.to ? "Place" : drop.to,
+    { task: drop.id, project_index: drop.index, expected_stage: drop.from }, () => {}, text => {
+      if (!text) return;
+      refused = { task: drop.id, text };
+      board = { ...board!, tasks: from };
+      render();
     });
-  }
-  ask("Discard “" + task.title + "”?", "This removes the task and its worktree. " +
-    (task.stage === "Done" ? "The merge stays in place. " : "") + "The Git branch and its commits stay.",
-    "Discard", () => submit(), true);
 }
+
+// ---- Needs you
+
+const drawnWaiting = carousel(waitingRow, needs.querySelector(".arrows")!);
+
+function drawWaiting(tasks: Task[]) {
+  const waiting = waitingOrder(tasks, shownWaiting);
+  shownWaiting = waiting.map(item => item.key);
+  needs.hidden = !!viewing || !waiting.length;
+  setCount(needs, waiting.length);
+  waitingRow.replaceChildren(...waiting.map(({ task }) => {
+    const node = cardFor(task, "waiting");
+    const kind = waitingKind(task);
+    node.append(el("span", kind, kind === "Stuck" ? "kind stuck" : "kind"), el("span", task.title, "name"));
+    return node;
+  }));
+  drawnWaiting();
+}
+
+// ---- Queue
+
+let lent = false, putAway = 0;
+const queueCovers = matchMedia("(max-width: 1000px)");  // As in board.css. On a narrow page it hides the task.
+const SEE_IT_LAND = 450;  // How long a queue opened for a drag stays after a drop in it, in ms.
+
+function setQueue(open: boolean) {
+  clearTimeout(putAway);
+  lent = false;
+  if (!open && queue.contains(document.activeElement)) toggle.focus({ preventScroll: true });
+  document.body.classList.toggle("queueing", open);
+  toggle.setAttribute("aria-expanded", String(open));
+  queue.inert = !open;
+}
+
+const queueOpen = () => document.body.classList.contains("queueing");
+
+toggle.onclick = () => {
+  if (!saving) setQueue(!queueOpen());
+};
+
+function lifted() {
+  clearTimeout(putAway);
+  if (queueOpen()) return;
+  setQueue(true);
+  lent = true;
+}
+
+function dropped(drop: Drop | null) {
+  if (lent) putAway = window.setTimeout(() => setQueue(false), drop?.to === "Ready" ? SEE_IT_LAND : 0);
+  if (drop) place(drop);
+  else render();
+}
+
+// ---- Task page
 
 let loadId = 0;
-const mediaURLs = new Map<number, string>();
+let decision: HTMLFormElement | null = null;
+let asked = "";  // The button that opened it.
+const viewedId = () => viewing === "new" ? 0 : viewing?.id;
 
-function openTask(task: Task) {
+function openTask(task: Task | "new", push = true) {
   if (saving) return;
+  if (!viewing) returnY = window.scrollY;
+  clearTask();
+  refused = null;
   viewing = task;
-  returnY = window.scrollY;
+  if (lent || queueCovers.matches) setQueue(false);
+  const state = { task: viewedId() };
+  if (push) {
+    if (history.state?.task != null) history.replaceState(state, "");
+    else history.pushState(state, "");
+  }
   render();
   window.scrollTo(0, 0);
-  void loadTask(task.id).catch(fail);
+  if (task === "new") drawEditor(null, []);
+  else void loadTask(task.id);
+}
+
+function clearTask() {
+  ++loadId;
+  decision = null;
+  viewedSignature = "";
+  panel.replaceChildren();
+  releaseRecordings();
 }
 
 function closeTask() {
   if (!viewing) return;
-  const id = viewing.id;
-  ++loadId;
+  const id = viewedId()!;
+  clearTask();
   viewing = null;
-  viewedSignature = "";
-  panel.replaceChildren();
-  for (const url of mediaURLs.values()) URL.revokeObjectURL(url);
-  mediaURLs.clear();
+  if (history.state?.task != null) history.back();
   render();
   window.scrollTo(0, returnY);
-  cards.querySelector<HTMLElement>('[data-task="' + id + '"]')?.focus({ preventScroll: true });
+  if (id) focusCard(id);
+  else create.focus({ preventScroll: true });
+  // Its card may be gone, or in the closed queue.
+  if (document.activeElement === document.body) nav.querySelector<HTMLElement>("[aria-pressed=true]")?.focus({ preventScroll: true });
 }
 
-function leave(then?: () => void) {
-  if (saving) return;
-  const close = () => { closeTask(); then?.(); };
-  if ([...panel.querySelectorAll("textarea")].some(input => input.value.trim())) {
-    ask("Close without sending?", "Your changes will be lost.", "Close without sending", () => {
-      dialog.close();
-      close();
-    }, true);
-  } else close();
+/** Match the page to the browser's history entry, after Back, Forward or a reload. */
+function followHistory() {
+  const id = history.state?.task;
+  if (id === viewedId() || !board) return;
+  if (id == null) return closeTask();
+  const task = id === 0 ? "new" : board.tasks.find(t => t.id === id);
+  if (task) openTask(task, false);
 }
+window.addEventListener("popstate", followHistory);
+
+create.onclick = () => openTask("new");
 
 document.addEventListener("keydown", event => {
-  if (event.key !== "Escape" || event.isComposing) return;
+  if (event.key !== "Escape" || event.isComposing || event.repeat || saving) return;
+  if (decision) cancelDecision();
+  else if (queueOpen()) setQueue(false);
+  else if (viewing) closeTask();
+  else return;
   event.preventDefault();
-  if (event.repeat) return;
-  if (dialog.open) dismissDialog(event);
-  else if (viewing) leave();
 });
+
+const editable = (task: Task) => task.stage === "Backlog" || task.stage === "Ready";
 
 async function loadTask(id: number) {
   const task = board?.tasks.find(t => t.id === id);
-  if (!task || task.stage === "Backlog" || task.stage === "Ready") {
-    dialog.close();
-    closeTask();
-    return;
-  }
-  const key = JSON.stringify(task);
+  if (saving || !viewing || viewing === "new" || viewing.id !== id) return;
+  // Keep unsaved edits on screen if a worker takes the task meanwhile. Saving then explains why it cannot.
+  const unsaved = drafts.has(id + ":title") || drafts.has(id + ":brief");
+  if (viewedSignature && unsaved && editable(viewing) && !(task && editable(task))) return;
+  if (!task) return closeTask();
+  // Reordering other tasks also moves this one. That changes nothing on its page.
+  const key = JSON.stringify({ ...task, place: 0 });
   if (viewedSignature === key) return;
   const seq = ++loadId;
-  const entries: Entry[] = await api("History", { task: id });
-  if (seq !== loadId || viewing?.id !== id) return;
-  const initial = !viewedSignature;
-  if (!initial && dialog.open && !saving && (task.stage !== viewing.stage || task.tip !== viewing.tip ||
-      task.permissions[0]?.id !== viewing.permissions[0]?.id)) dialog.close();
+  let entries: Entry[];
+  try {
+    entries = await api("History", { task: id });
+  } catch (error) {
+    if (seq === loadId && !viewedSignature) panel.replaceChildren(el("p", (error as Error).message, "error"));
+    return;
+  }
+  if (seq !== loadId || viewedId() !== id) return;
+  const before = viewing as Task;
+  const first = !viewedSignature;
+  if (task.stage !== before.stage || task.tip !== before.tip ||
+      task.permissions[0]?.id !== before.permissions[0]?.id) decision = null;
   viewing = task;
   viewedSignature = key;
-  drawTask(task, entries);
-  if (initial) panel.querySelector("button")?.focus({ preventScroll: true });
+  if (editable(task)) drawEditor(task, entries);
+  else drawTask(task, entries);
+  if (first && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
+}
+
+function draw(content: Node[], actions: HTMLElement) {
+  const active = document.activeElement as HTMLTextAreaElement | null;
+  const focus = panel.contains(active) && active!.id;
+  const caret = focus ? [active!.selectionStart, active!.selectionEnd] : [];
+  const body = el("div", "", "body");
+  body.append(...content);
+  actions.hidden = !!decision;
+  panel.replaceChildren(body, ...(actions.childElementCount ? [actions] : []), ...(decision ? [decision] : []));
+  if (!focus) return;
+  const again = document.getElementById(focus) as HTMLTextAreaElement | null;
+  again?.focus({ preventScroll: true });
+  if (caret[0] != null) again?.setSelectionRange?.(caret[0], caret[1]);
+}
+
+/** Put a refusal beside the buttons that caused it. */
+function refuse(text: string) {
+  const bar = panel.querySelector<HTMLElement>(".bar:not([hidden])");
+  bar?.querySelector(".error")?.remove();
+  if (!text) return;
+  const error = el("p", text, "error");
+  error.setAttribute("role", "alert");
+  const question = bar?.querySelector(".question");
+  if (question) question.after(error);
+  else bar?.querySelector("button:not(.danger)")?.before(error);
+}
+
+function actionBar(...buttons: HTMLElement[]) {
+  const bar = el("div", "", "bar");
+  // Named by place, so focus survives a redraw.
+  buttons.forEach((item, i) => item.id = "action-" + i);
+  bar.append(...buttons);
+  return bar;
+}
+
+/** Ask in place of the page's buttons. */
+function ask(question: string, action: string, accept: (value: string) => void,
+             options: { danger?: boolean; input?: string; files?: string[] } = {}) {
+  const { danger = false, input = "", files } = options;
+  const form = el("form", "", "bar decision");
+  const about = el("div");
+  about.append(el("h2", question, "question"));
+  if (files) about.append(el("p", files.join("\n"), "files"));
+  const no = button("Cancel", "", cancelDecision), yes = el("button", action, danger ? "destructive" : "primary");
+  no.id = "no";
+  yes.id = "yes";
+  let words: HTMLTextAreaElement | undefined;
+  if (input) {
+    words = textArea("reason", input);
+    words.setAttribute("aria-label", question);
+    const check = () => yes.disabled = !words!.value.trim();
+    words.addEventListener("input", check);
+    check();
+    about.append(words);
+  }
+  const buttons = el("div", "", "buttons");
+  buttons.append(no, yes);
+  form.append(about, buttons);
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!saving) accept(words?.value.trim() ?? "");
+  };
+  if (!decision) asked = document.activeElement?.id ?? "";
+  decision?.remove();
+  decision = form;
+  panel.querySelector<HTMLElement>(".bar")!.hidden = true;
+  panel.append(form);
+  (words ?? no).focus({ preventScroll: true });
+}
+
+function cancelDecision() {
+  if (saving) return;
+  decision?.remove();
+  decision = null;
+  const bar = panel.querySelector<HTMLElement>(".bar");
+  if (!bar) return;
+  bar.hidden = false;
+  (document.getElementById(asked) ?? bar.querySelector("button"))?.focus({ preventScroll: true });
+}
+
+function textArea(id: string, key: string, stored = "") {
+  const input = el("textarea");
+  input.id = id;
+  keepDraft(input, key, stored);
+  return input;
+}
+
+function keepDraft(input: HTMLInputElement | HTMLTextAreaElement, key: string, stored: string) {
+  input.value = drafts.get(key) ?? stored;
+  input.addEventListener("input", () => {
+    if (input.value === stored) drafts.delete(key);
+    else drafts.set(key, input.value);
+  });
+}
+
+function field(label: string, input: HTMLElement) {
+  const node = el("label", label);
+  node.append(input);
+  return node;
+}
+
+function drawEditor(task: Task | null, entries: Entry[]) {
+  const id = task?.id ?? 0;
+  const keys = [id + ":title", id + ":brief"];
+  const title = el("input");
+  title.id = "title";
+  title.maxLength = 200;
+  title.autocomplete = "off";
+  keepDraft(title, keys[0], task?.title ?? "");
+  const brief = textArea("description", keys[1], task?.brief);
+  brief.maxLength = 20000;
+
+  function send(op: string) {
+    const fields = { title: title.value.trim(), brief: brief.value };
+    void change(op, task ? { task: id, expected_stage: task.stage, ...fields } : { ...fields, project }, () => {
+      keys.forEach(key => drafts.delete(key));
+      tab = task && tab === "Done" ? "Done" : "Backlog";
+      closeTask();
+    }, refuse);
+  }
+
+  const queued = task?.stage === "Ready";
+  const target = queued ? "Backlog" : "Ready";
+  const save = button(task ? "Save" : "Add to Backlog", queued || !task ? "primary" : "", () => send(task ? "Edit" : "Add"));
+  const move = button("", queued ? "" : "primary", () => send(target));
+  const check = () => {
+    const changed = keys.some(key => drafts.has(key));
+    save.disabled = !changed || !title.value.trim();
+    move.disabled = !title.value.trim();
+    move.textContent = queued ? changed ? "Save and move to Backlog" : "Move to Backlog"
+      : changed ? "Save and add to queue" : "Add to queue";
+  };
+  title.addEventListener("input", check);
+  brief.addEventListener("input", check);
+  title.onkeydown = event => { if (event.key === "Enter" && !event.isComposing) event.preventDefault(); };
+  check();
+
+  const buttons: HTMLElement[] = [];
+  if (task?.tree && !queued) buttons.push(button("Discard…", "danger", () => discard(task)));
+  if (task && !task.tree) {
+    buttons.push(button("Delete…", "danger", () => ask("Delete this task?", "Delete task",
+      () => void change("Delete", { task: id, expected_stage: task.stage }, closeTask, refuse), { danger: true })));
+  }
+  if (!task) buttons.push(save);
+  else buttons.push(...(queued ? [move, save] : [save, move]));
+
+  const content: Node[] = [field("Title", title), field("Description", brief)];
+  const feedback = task ? report(task) : "";
+  if (feedback && task!.stage === "Backlog") content.unshift(section("Agent feedback", feedback));
+  if (entries.length) content.push(historySection(entries));
+  draw(content, actionBar(...buttons));
+  if (!task) title.focus({ preventScroll: true });
+}
+
+function discard(task: Task) {
+  function submit(confirmed?: string[]) {
+    void change("Discard", { task: task.id, confirmed, expected_stage: task.stage }, (files: string[] | null) => {
+      if (files) ask("Delete these files too?", "Delete files", () => submit(files), { danger: true, files });
+      else closeTask();
+    }, refuse);
+  }
+  ask("Discard this task and delete its worktree folder?", "Discard task", () => submit(), { danger: true });
 }
 
 function section(heading: string, text: string) {
@@ -423,256 +595,158 @@ function section(heading: string, text: string) {
   return box;
 }
 
-function inputArea(label: string, id: string, parent: HTMLElement) {
-  const input = panel.querySelector<HTMLTextAreaElement>("#" + id) ?? el("textarea");
-  input.id = id;
-  input.rows = 4;
-  const field = el("label", label);
-  field.append(input);
-  parent.append(field);
-  return input;
-}
-
 function fileLink(id: number, name: string) {
-  return button(name, "link file", () => { void api("Open", { id }).catch(fail); });
+  const link = button(name, "file", () => {
+    link.nextElementSibling?.matches(".error") && link.nextElementSibling.remove();
+    api("Open", { id }).catch(error => link.after(el("p", error.message, "error")));
+  });
+  return link;
 }
 
-type Clip = Attachment & { id: number };
-
-function recordings(clips: Clip[]) {
-  const ids = clips.map(c => c.id).join(",");
-  const existing = panel.querySelector<HTMLElement>(".recordings");
-  if (existing?.dataset.ids === ids) return existing;
-  const box = el("div", "", "recordings");
-  box.dataset.ids = ids;
-  const viewer = el("div", "", "viewer");
-  const list = el("div", "", "clips");
-  const video = el("video");
-  video.controls = true;
-  video.playsInline = true;
-  video.preload = "metadata";
-  box.append(viewer, list);
-
-  let selected: Clip | undefined;
-  let seek = 0;
-  video.onloadedmetadata = () => { video.currentTime = seek; };
-  async function selectClip(clip: Clip, seconds = 0) {
-    seek = seconds;
-    if (selected === clip) {
-      if (video.readyState) video.currentTime = seconds;
-      return;
+function historySection(entries: Entry[]) {
+  const box = el("section", "", "history");
+  box.append(el("h3", "History"));
+  const today = new Date();
+  let day = today.toDateString(), minute = -1;
+  let group: HTMLElement | undefined;
+  for (const { entry, label, message } of historyItems(entries)) {
+    const date = new Date(entry.at * 1000);
+    if (day !== date.toDateString()) {
+      day = date.toDateString();
+      const heading = date.toLocaleDateString("en-US", {
+        month: "short", day: "numeric", year: date.getFullYear() === today.getFullYear() ? undefined : "numeric",
+      });
+      box.append(el("div", heading, "day"));
     }
-    selected = clip;
-    video.pause();
-    video.removeAttribute("src");
-    video.load();
-    video.setAttribute("aria-label", clip.name);
-    viewer.replaceChildren(video, fileLink(clip.id, clip.name));
-    for (const [i, group] of Array.from(list.children).entries()) {
-      group.classList.toggle("selected", clips[i] === clip);
-      group.firstElementChild!.setAttribute("aria-pressed", String(clips[i] === clip));
+    if (!group || minute !== Math.floor(entry.at / 60)) {
+      minute = Math.floor(entry.at / 60);
+      const row = el("div", "", "moment");
+      const when = el("time", historyTime(date));
+      when.dateTime = date.toISOString();
+      group = el("div");
+      row.append(when, group);
+      box.append(row);
     }
-    try {
-      let url = mediaURLs.get(clip.id);
-      if (!url) {
-        const blob = await api("Preview", { id: clip.id });
-        if (!box.isConnected || selected !== clip) return;
-        url = URL.createObjectURL(blob);
-        mediaURLs.set(clip.id, url);
-      }
-      video.src = url;
-    } catch (error) {
-      if (box.isConnected && selected === clip) {
-        selected = undefined;
-        fail(error);
-      }
+    if (entry.author === "attachment") {
+      group.append(fileLink(entry.id, JSON.parse(entry.body).name));
+    } else if (entry.permission) {
+      const info = explain(entry.permission);
+      group.append(el("p", "You " + message.toLowerCase() + " — " + info.summary, "event"));
+      if (info.details) group.append(el("p", info.details));
+      if (info.explanation) group.append(section("Agent explanation", info.explanation));
+      if (info.denial) group.append(section("Your reason", info.denial));
+    } else if (label) {
+      group.append(section(label, message));
+    } else {
+      group.append(el("p", message, "event"));
     }
   }
-
-  for (const clip of clips) {
-    const group = el("section", "", "clip");
-    group.append(button(clip.name, "clip-name", () => void selectClip(clip)));
-    for (const mark of clip.marks ?? []) {
-      const cue = videoMark(mark);
-      if (!cue) {
-        group.append(el("p", mark));
-        continue;
-      }
-      const row = button("", "mark", () => void selectClip(clip, cue.seconds));
-      row.append(el("span", clock(cue.seconds)), el("span", cue.text));
-      row.dataset.seconds = String(cue.seconds);
-      group.append(row);
-    }
-    list.append(group);
-  }
-  video.ontimeupdate = () => {
-    for (const mark of list.querySelectorAll<HTMLElement>(".mark")) {
-      mark.classList.toggle("current", mark.parentElement!.classList.contains("selected")
-        && Math.floor(video.currentTime) === Math.floor(Number(mark.dataset.seconds)));
-    }
-  };
-  void selectClip(clips[0]);
   return box;
 }
 
-function evidence(entries: Entry[], content: HTMLElement, reportText: string) {
-  const result = el("div", "", "result");
-  if (reportText) result.append(section("Report", reportText));
-  const files = el("section", "", "attachments");
-  const clips: Clip[] = [];
-  for (const entry of entries) {
-    if (entry.author !== "attachment") continue;
-    const file: Attachment = JSON.parse(entry.body);
-    if (/\.(mp4|mov|webm)$/i.test(file.name)) clips.push({ ...file, id: entry.id });
-    else files.append(fileLink(entry.id, file.name));
+/** Two columns, or one when there is nothing for the second. */
+function columns(cls: string, left: Node[], right: Node[]) {
+  if (!left.length && !right.length) return [];
+  const box = el("div", "", "columns " + (left.length && right.length ? cls : "single"));
+  for (const side of [left, right]) {
+    if (!side.length) continue;
+    const column = el("div");
+    column.append(...side);
+    box.append(column);
   }
-  if (files.childElementCount) {
-    files.prepend(el("h3", "Attachments"));
-    result.append(files);
-  }
-  if (result.childElementCount) content.append(result);
-  if (clips.length) content.append(recordings(clips));
-}
-
-function historySection(task: Task, entries?: Entry[]) {
-  // The board summary supplies "changed" only for tasks with history.
-  if (entries ? !entries.length : task.changed == null) return document.createDocumentFragment();
-  const box = el("details", "", "history");
-  const body = el("div");
-  const summary = el("summary");
-  summary.append(el("span", "History"));
-  const draw = (rows: Entry[]) => {
-    const today = new Date();
-    let day = today.toDateString(), minute = -1;
-    let group: HTMLElement | undefined;
-    for (const { entry, label, message } of historyItems(rows)) {
-      const date = new Date(entry.at * 1000);
-      if (day !== date.toDateString()) {
-        day = date.toDateString();
-        const heading = date.toLocaleDateString("en-US", {
-          month: "short", day: "numeric", year: date.getFullYear() === today.getFullYear() ? undefined : "numeric",
-        });
-        body.append(el("div", heading, "day"));
-      }
-      if (!group || minute !== Math.floor(entry.at / 60)) {
-        minute = Math.floor(entry.at / 60);
-        const row = el("div", "", "moment");
-        const when = el("time", historyTime(date));
-        when.dateTime = date.toISOString();
-        group = el("div");
-        row.append(when, group);
-        body.append(row);
-      }
-      if (entry.author === "attachment") {
-        group.append(fileLink(entry.id, JSON.parse(entry.body).name));
-      } else if (entry.permission) {
-        const info = explain(entry.permission);
-        group.append(el("p", "You " + message.toLowerCase() + " — " + info.summary, "event"));
-        if (info.details) group.append(el("p", info.details));
-        if (info.explanation) group.append(section("Agent explanation", info.explanation));
-        if (info.denial) group.append(section("Your reason", info.denial));
-      } else if (label) {
-        group.append(section(label, message));
-      } else {
-        group.append(el("p", message, "event"));
-      }
-    }
-  };
-  async function load() {
-    try {
-      const rows: Entry[] = await api("History", { task: task.id });
-      if (!rows.length) box.remove();
-      else if (box.isConnected) draw(rows);
-    } catch (error) { fail(error); }
-  }
-  box.append(summary, body);
-  box.ontoggle = () => {
-    if (!box.open || body.childElementCount) return;
-    if (entries) draw(entries);
-    else void load();
-  };
-  box.open = panel.querySelector<HTMLDetailsElement>(".history")?.open ??
-    (task.stage === "Done" || (task.stage === "Working" && !task.permissions.length));
-  return box;
-}
-
-function permissionBox(task: Task, permission: Permission, body: HTMLElement, actions: HTMLElement) {
-  const info = explain(permission);
-  const scope = section(info.insisted ? "Insisting" : "Permission", info.summary);
-  if (info.details) scope.append(el("pre", info.details));
-  body.append(scope);
-  const answer = (decision: string, reason = "") =>
-    void change("Answer", { i: permission.id, decision, reason }, () => {
-      if (task.permissions.length === 1) closeTask();
-    });
-  if (info.insisted) {
-    const context = el("div", "", "context");
-    context.append(section("Previous denial", info.denial), section("Explanation", info.explanation));
-    body.append(context);
-    actions.append(button("Deny for good…", "", () =>
-      ask("Deny for good", "Reason for denial", "Deny for good", value => answer("deny", value), true, true)));
-  } else {
-    const why = inputArea("Reason for denial", "deny-" + permission.id, body);
-    const deny = button("Deny", "", () => answer("deny", why.value.trim()));
-    deny.disabled = !why.value.trim();
-    why.oninput = () => deny.disabled = !why.value.trim();
-    actions.append(deny);
-  }
-  actions.append(button("Allow", "primary", () => answer("allow")));
+  return [box];
 }
 
 function drawTask(task: Task, entries: Entry[]) {
-  const heading = el("div", "", "heading");
-  heading.append(el("h2", task.title), button("Close", "link", () => leave()));
-  const content = el("div", "", "content");
-  const actions = el("footer");
-  const error = el("p", "", "error");
-  error.setAttribute("role", "alert");
-  const stage = task.stage;
+  const { id, stage } = task;
   const permission = task.permissions[0];
-  const resume = (text: string) => void change("Resume", { task: task.id, text, expected_stage: stage }, closeTask);
+  const content: Node[] = [el("h2", task.title)];
+  const main: Node[] = [], actions: HTMLElement[] = [];
+  const act = (op: string, args: object, done = closeTask, key = "") => void change(op, args, () => {
+    drafts.delete(key);
+    done();
+  }, refuse);
+  const resume = (key: string) => (text: string) => act("Resume", { task: id, text, expected_stage: stage }, closeTask, key);
+
   if (task.run) {
-    actions.append(button("Stop…", "link danger", () =>
-      ask("Stop this worker?", "“" + task.title + "” will move to Stuck. You can send it back with instructions to resume work.",
-        "Stop", () => void change("Stop", { task: task.id }, closeTask), true)));
+    actions.push(button(permission ? "Stop agent…" : "Stop…", "danger", () =>
+      ask("Stop this agent?", "Stop agent", () => act("Stop", { task: id }), { danger: true })));
   } else if (stage === "Review" || stage === "Stuck" || (stage === "Done" && task.tree)) {
-    actions.append(button("Discard…", "link danger", () => discard(task)));
+    actions.push(button("Discard…", "danger", () => discard(task)));
   }
+
   if (permission) {
-    permissionBox(task, permission, content, actions);
+    content.push(...permissionView(task, permission, actions, act));
   } else if (stage === "Needs you" || stage === "Stuck") {
-    const question = stage === "Needs you";
-    content.append(section(question ? "Question" : "Stuck", report(task)));
-    const words = inputArea(question ? "Your answer" : "Instructions", "response", content);
-    const send = button(question ? "Reply" : "Send back", "primary", () => resume(words.value.trim()));
-    send.disabled = !words.value.trim();
-    words.oninput = () => send.disabled = !words.value.trim();
-    actions.append(send);
+    const question = stage === "Needs you", key = id + ":reply";
+    const words = textArea("reply", key);
+    const send = button(question ? "Reply" : "Send back", "primary", () => resume(key)(words.value.trim()));
+    const check = () => send.disabled = !words.value.trim();
+    words.addEventListener("input", check);
+    check();
+    main.push(section(question ? "Question" : "Stuck", report(task)), field(question ? "Your answer" : "Instructions", words));
+    actions.push(send);
   } else if (stage === "Working" || stage === "Merging") {
-    const state = el("p", workingState(task), "muted");
-    state.id = "elapsed";
-    content.append(state);
-  }
-  if (stage === "Review") {
-    actions.append(
-      button("Send back…", "", () => ask("Send back", task.title, "Send back", resume, false, true)),
-      button("Merge…", "primary", () => ask("Merge this task?",
-        "Merge “" + task.title + "” into " + project + "’s integration branch? Tossup checks the reviewed commit and both worktrees first.",
-        "Merge", () => void change("Merge", { task: task.id, expected_tip: task.tip }, closeTask))),
+    const time = el("p", workingState(task), "since");
+    time.dataset.since = String(id);
+    content.push(time);
+  } else if (stage === "Review") {
+    const key = id + ":return";
+    actions.push(
+      button("Send back…", "", () => ask("Send back with instructions", "Send back", resume(key), { input: key })),
+      button("Merge…", "primary", () => ask("Merge this task?", "Merge",
+        () => act("Merge", { task: id, expected_tip: task.tip }))),
     );
   }
-  const review = stage === "Review" || stage === "Done";
-  evidence([...entries].reverse(), content, review ? submittedReport(entries) : "");
-  if (task.brief && (review || stage === "Merging" || (stage === "Working" && !permission))) {
-    const details = el("details", "", "description");
-    details.open = !!panel.querySelector(".description[open]");
-    const summary = el("summary");
-    summary.append(el("span", "Description"), el("span", task.brief.trim(), "preview"));
-    details.append(summary, el("p", task.brief));
-    content.append(details);
+
+  const submitted = stage === "Review" || stage === "Done" ? submittedReport(entries) : "";
+  if (submitted) main.push(section("Report", submitted));
+  const aside: Node[] = [], clips: Clip[] = [];
+  if (task.brief && !permission) aside.push(section("Description", task.brief));
+  const files = el("section");
+  for (const entry of [...entries].reverse()) {
+    if (entry.author !== "attachment") continue;
+    const file: Attachment = JSON.parse(entry.body);
+    if (/\.(mp4|mov|webm)$/i.test(file.name)) clips.push({ ...file, id: entry.id });
+    files.append(fileLink(entry.id, file.name));
   }
-  panel.className = stage === "Working" && !permission ? "running" : "";
-  panel.replaceChildren(heading, content, historySection(task, entries), error, actions);
+  if (files.childElementCount) {
+    files.prepend(el("h3", "Attachments"));
+    aside.push(files);
+  }
+  content.push(...(clips.length ? columns("watch", [...main, ...aside], [recordings(clips, id => api("Preview", { id }))]) : columns("read", main, aside)));
+  if (entries.length) content.push(historySection(entries));
+  draw(content, actionBar(...actions));
+}
+
+function permissionView(task: Task, permission: Permission, actions: HTMLElement[],
+                        act: (op: string, args: object, done?: () => void, key?: string) => void) {
+  const info = explain(permission), key = "deny:" + permission.id;
+  const answer = (decision: string, reason = "") => act("Answer", { i: permission.id, decision, reason }, () => {
+    if (task.permissions.length === 1) closeTask();
+  }, key);
+  const left: Node[] = [];
+  if (info.insisted) {
+    if (info.denial) left.push(section("You denied this", info.denial));
+    left.push(section("The agent’s explanation", info.explanation));
+    actions.push(button("Deny for good…", "", () => ask("Deny for good", "Deny for good",
+      value => answer("deny", value), { danger: true, input: key })));
+  } else {
+    const why = textArea("denial", key);
+    left.push(field("Reason for denial", why));
+    const deny = button("Deny", "", () => answer("deny", why.value.trim()));
+    const check = () => deny.disabled = !why.value.trim();
+    why.addEventListener("input", check);
+    check();
+    actions.push(deny);
+  }
+  actions.push(button("Allow", "primary", () => answer("allow")));
+  const right = info.parts.map(part => {
+    const box = section(part.label, part.text);
+    if (part.code) box.lastElementChild!.className = "code";
+    return box;
+  });
+  return [el("p", info.summary, "request"), ...columns("ask", left, right)];
 }
 
 function workingState(task: Task) {
@@ -680,7 +754,7 @@ function workingState(task: Task) {
   return time ? task.stage + " for " + time.toLowerCase() : task.stage;
 }
 
-if (expired) byId("status").textContent = "Open a project from the Tossup tray.";
+if (expired) unavailable("Open a project from the Tossup tray.");
 else void listen();
 
 window.addEventListener("hashchange", () => { if (location.hash.length > 1) location.reload(); });
@@ -688,7 +762,8 @@ window.addEventListener("storage", event => {
   if (event.key === tokenKey && event.newValue && event.newValue !== token) location.reload();
 });
 setInterval(() => {
-  if (drag.active || !board || !connected) return;
-  if (viewing && byId("elapsed")) byId("elapsed").textContent = workingState(viewing);
-  else if (!viewing && tab === "Working") render();
+  for (const node of document.querySelectorAll<HTMLElement>("[data-elapsed], [data-since]")) {
+    const task = board?.tasks.find(t => String(t.id) === (node.dataset.elapsed ?? node.dataset.since));
+    if (task) node.textContent = node.dataset.since ? workingState(task) : elapsed(task);
+  }
 }, 30000);

@@ -35,6 +35,7 @@ def web(factory, key):
                     """
                 SELECT task,min(at) AS created,max(at) AS changed,
                     max(CASE WHEN author='factory' AND body='Started' THEN at END) AS started,
+                    max(CASE WHEN author='factory' AND body='Merging' THEN at END) AS merging,
                     max(CASE WHEN author='worker' THEN at END) AS reported,
                     max(CASE WHEN author='operator' AND (body LIKE 'Edit %' OR body LIKE 'Ready %') THEN at END) AS edited,
                     (SELECT body FROM history WHERE task=h.task AND author='factory' ORDER BY id DESC LIMIT 1) AS outcome,
@@ -61,7 +62,7 @@ def web(factory, key):
                     raise Refused("Open a project from the Tossup tray")
                 tasks = []
                 for row in db.execute(
-                    "SELECT id,title,brief,stage,place,tree,run,tip,tokens,cost FROM tasks WHERE project=? ORDER BY place,id",
+                    "SELECT id,title,brief,stage,place,tree,run,tip FROM tasks WHERE project=? ORDER BY place,id",
                     (project,),
                 ):
                     task = dict(row)
