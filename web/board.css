@@ -9,8 +9,10 @@
   --band: #234196; --band-text: #b9c6ea;
   --page: #e4e5e8; --drawer: #cfd1d6; --card: #fff; --stripe: #b9bcc4;
   --ink: #1a1b1f; --body: #42444b; --mute: #686a73; --line: #cdcfd5; --outline: #868993;
-  --link: #0b57d0; --select: #dfe9fb; --on-ink: #fff; --danger: #c3160c; --error: #c3160c;
-  --gutter: 48px; --right: 48px; --head: 66px; --drawer-width: 400px; --gap: 9px;
+  --link: #0b57d0; --select: #dfe9fb; --on-ink: #fff; --filled: 500; --danger: #c3160c; --error: #c3160c;
+  --head: 66px; --drawer-width: 400px; --gap: 9px;
+  /* The header and task pages start where card titles do. Only phones narrow it, gradually. */
+  --margin: min(27px, 4vw);
   --slide: .3s cubic-bezier(.215, .61, .355, 1);
   background: var(--page);
   color: var(--ink);
@@ -27,7 +29,7 @@
     --band: #1d3478; --band-text: #aebcec;
     --page: #131416; --drawer: #0a0a0b; --card: #212226; --stripe: #45464d;
     --ink: #eeeef1; --body: #c6c7cc; --mute: #9a9ba3; --line: #3b3c42; --outline: #777983;
-    --link: #8ab4f8; --select: #243450; --on-ink: #17181a; --danger: #d0251a; --error: #ff6b5e;
+    --link: #8ab4f8; --select: #243450; --on-ink: #17181a; --filled: 570; --danger: #d0251a; --error: #ff7b6f;
   }
   :root.green { --band: #154a30; --band-text: #a4ccb5; }
   :root.red { --band: #7d1a1a; --band-text: #efbcb8; }
@@ -65,11 +67,13 @@ button {
   cursor: pointer;
 }
 button:disabled { opacity: .45; cursor: default; }
+/* Thin letters are drawn at about three quarters of their color's strength, so an outline that should match them is too. */
+button:disabled:not(.primary, .destructive), .bar > button.danger { border-color: color-mix(in srgb, currentColor 75%, transparent); }
 .saving button { pointer-events: none; }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 #task:focus { outline: none; }
-.primary { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
-.destructive { background: var(--danger); border-color: var(--danger); color: #fff; }
+.primary { background: var(--ink); border-color: var(--ink); color: var(--on-ink); font-weight: var(--filled); }
+.destructive { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 560; }
 .error { color: var(--error); }
 
 header {
@@ -79,7 +83,7 @@ header {
   display: flex;
   align-items: center;
   height: var(--head);
-  padding: 0 var(--gutter);
+  padding: 0 var(--margin);
   background: var(--band);
   color: #fff;
 }
@@ -97,22 +101,22 @@ nav button {
   color: var(--band-text);
   font-size: 16px;
 }
-/* Each label always takes its selected width, so choosing a tab moves nothing. */
-nav span { display: inline-grid; }
-nav span::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+/* Each label always takes its selected width, so choosing it moves nothing. */
+[data-label] { display: inline-grid; }
+[data-label]::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+#toggle [data-label]::after { font-weight: 570; }
 nav [aria-pressed=true] { color: #fff; border-color: #fff; font-weight: 600; }
 nav :focus-visible { outline-offset: -4px; }
 #toggle, #new-task { flex: none; height: 38px; margin-left: 12px; background: none; border-color: #ffffffb0; color: #fff; }
 #toggle svg, #new-task svg { display: none; width: 22px; height: 22px; stroke-width: 2; }
 #toggle i { color: var(--band-text); }
 #toggle[aria-expanded=true], #toggle[aria-expanded=true] i { background: #fff; color: var(--band); }
+#toggle[aria-expanded=true] { font-weight: 570; }
 
 /* The page narrows as the queue slides in beside it. */
 main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--head)); transition: margin-right var(--slide); }
-#needs .heading, #waiting, #cards, .body, .bar { transition: padding-right var(--slide); }
 /* Under this, as main.ts knows, it covers the page instead and leaves a strip of it. */
 @media (min-width: 1001px) {
-  .queueing { --right: 20px; }
   .queueing main { margin-right: var(--drawer-width); }
 }
 
@@ -123,7 +127,7 @@ main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--he
   justify-content: space-between;
   min-height: 30px;
   margin-bottom: 9px;
-  padding: 0 var(--right) 0 var(--gutter);
+  padding: 0 var(--gap);
 }
 #needs h2 { margin-left: -10px; padding: 0 10px; background: var(--page); border-radius: 4px; font-size: 19px; line-height: 28px; }
 #needs .arrows button { background: var(--page); }
@@ -144,7 +148,7 @@ main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--he
   grid-auto-columns: calc((100% - 4 * var(--gap)) / 5);
   justify-content: start;
   gap: var(--gap);
-  padding: 0 var(--right) 0 var(--gutter);
+  padding: 0 var(--gap);
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
@@ -188,11 +192,10 @@ main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--he
   white-space: normal;
 }
 .kind { color: var(--mute); font-size: 14px; line-height: 20px; }
-.kind.stuck { background: var(--danger); color: #fff; border-radius: 3px; padding: 0 7px; margin-left: -1px; }
+.kind.stuck { background: var(--danger); color: #fff; border-radius: 3px; padding: 0 7px; margin-left: -1px; font-weight: 560; }
 
 .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); align-content: start; }
-#cards { position: relative; flex: 1; padding: 28px var(--right) 40px var(--gutter); }
-#needs:not([hidden]) + #cards { padding-top: 20px; }
+#cards { position: relative; flex: 1; padding: var(--gap); }
 #cards.empty { font-size: 16px; }
 .card.done { height: 58px; }
 .done .name { display: block; }
@@ -247,7 +250,7 @@ main { display: flex; flex-direction: column; min-height: calc(100dvh - var(--he
   flex: 1;
   background: var(--card);
 }
-.body { flex: 1; padding: 22px var(--right) 28px var(--gutter); }
+.body { flex: 1; padding: 22px var(--margin) 28px; }
 .body > h2 { font-size: 26px; line-height: 34px; }
 .since { margin-top: 2px; color: var(--mute); font-size: 16px; }
 .request { margin-top: 22px; font-size: 21px; line-height: 30px; }
@@ -362,13 +365,13 @@ input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1
   align-items: center;
   gap: 12px;
   min-height: 75px;
-  padding: 16px var(--right) max(16px, env(safe-area-inset-bottom)) var(--gutter);
+  padding: 16px var(--margin) max(16px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
   background: var(--card);
 }
 .bar button:not(.danger) { flex: none; }
 .bar:not(.decision) > :first-child:not(.danger) { margin-left: auto; }
-.bar > button.danger { height: auto; margin-right: auto; padding: 8px 0; border: 0; background: none; }
+.bar > button.danger { margin-right: auto; color: var(--error); font-weight: 570; }
 .bar .error { font-size: 14px; line-height: 21px; }
 .decision { gap: 40px; padding-block: 14px; border-top: 3px solid var(--ink); }
 .decision > :first-child { flex: 1; min-width: 0; display: grid; gap: 2px; }
@@ -389,8 +392,7 @@ input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1
   * { transition: none !important; }
 }
 @media (max-width: 1000px) {
-  :root { --gutter: 24px; --right: 24px; --drawer-width: min(400px, 84vw); }
-  h1 { margin-right: 30px; }
+  :root { --drawer-width: min(400px, 84vw); }
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #waiting { grid-auto-columns: calc((100% - 2 * var(--gap)) / 3); }
   .columns.watch, .columns.ask, .columns.read { grid-template-columns: minmax(0, 1fr); }
@@ -399,8 +401,8 @@ input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1
   video { max-height: 38dvh; }
   .recordings .marks { overflow: visible; }
 }
-@media (max-width: 620px) {
-  :root { --gutter: 14px; --right: 14px; }
+/* Before the project name would be squeezed and pull the tabs along. */
+@media (max-width: 700px) {
   /* One row: the tabs, then icons. The browser's own tab names the project. */
   h1, .logo { display: none; }
   nav { gap: 12px; margin-left: -4px; }
@@ -409,6 +411,8 @@ input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1
   #new-task.offline { flex: 0 1 auto; min-width: 0; }
   #new-task.offline span { overflow: hidden; text-overflow: ellipsis; }
   #toggle span, #new-task:not(.offline) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (max-width: 620px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
   #waiting { grid-auto-columns: 62%; }
   .body { padding-top: 16px; }

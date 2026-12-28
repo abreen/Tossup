@@ -149,6 +149,28 @@ def test_backlog_reorders_at_pointer(tossup):
     assert tossup.order("Backlog") == [*ids[1:6], ids[0], ids[6]]
 
 
+def test_holding_a_card_on_a_phone_reorders_the_backlog(tossup):
+    one, two, three = tossup.add("Backlog", "One", "Two", "Three")
+    page = tossup.open(width=390, height=800)
+    touches = page.context.new_cdp_session(page)
+
+    def touch(kind, *points):
+        touches.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": x, "y": y} for x, y in points]})
+
+    last = page.locator("#cards .card").nth(2).bounding_box()
+    box = page.locator("#cards .card").first.bounding_box()
+    # Past where the open queue's edge would be.
+    touch("touchStart", (250, box["y"] + 40))
+    page.wait_for_timeout(500)
+    assert page.locator("#toggle").get_attribute("aria-expanded") == "false"
+    for part in range(1, 6):
+        touch("touchMove", (250, box["y"] + 40 + (last["y"] - box["y"]) * part / 5))
+    page.wait_for_timeout(250)
+    touch("touchEnd")
+    page.wait_for_timeout(500)
+    assert tossup.order("Backlog") == [two, three, one] and not tossup.order("Ready")
+
+
 def test_empty_queue_looks_the_same_during_a_drag(tossup):
     tossup.add("Backlog", "One", "Two")
     page = tossup.open()
@@ -296,18 +318,23 @@ def test_waiting_arrows_follow_a_shorter_row(tossup):
     assert row.evaluate("row => row.scrollLeft") == 0 and back.is_disabled()
 
 
-@pytest.mark.parametrize("width", [360, 620, 621, 1440])
+@pytest.mark.parametrize("width", [360, 700, 701, 1001, 1440])
 def test_header_stays_in_one_row(tossup, width):
     tossup.add("Ready", "One")
     page = tossup.open(width=width)
-    small = width <= 620
+    small = width <= 700
     assert page.locator("header").bounding_box()["height"] == 66
     assert page.locator("#project").is_visible() is not small and page.locator(".logo").is_visible() is not small
     assert page.locator("header button svg:visible").count() == (2 if small else 0)
     edges = page.locator("header button").evaluate_all("all => all.flatMap(b => [b.offsetLeft, b.offsetLeft + b.offsetWidth])")
-    assert edges == sorted(edges) and edges[-1] <= width
+    assert edges == sorted(edges)
+    ends = page.locator("header > :is(.logo, nav, button):visible").evaluate_all(
+        "all => [all[0].getBoundingClientRect().left, innerWidth - all.at(-1).getBoundingClientRect().right]")
+    assert ends == pytest.approx([min(27, width * .04) - 4 * (width <= 700), min(27, width * .04)], abs=.5)
+    assert page.locator("header button").last.get_attribute("id") == "toggle"
     before = [box.bounding_box() for box in page.locator("header button").all()]
     page.get_by_role("button", name="Done").click()
+    page.locator("#toggle").click()
     assert [box.bounding_box() for box in page.locator("header button").all()] == before
 
 
@@ -325,3 +352,31 @@ def test_history_is_open_with_days_apart(tossup):
     assert page.locator(".day").count() == 1 and page.locator("details").count() == 0
     text = history.inner_text()
     assert text.index("Latest") < text.index("Earlier")
+
+
+def test_resizing_does_not_move_the_header(tossup):
+    page = tossup.open(width=1440)
+    places = set()
+    for width in (1440, 1001, 1000, 800, 701):
+        page.set_viewport_size({"width": width, "height": 800})
+        places.add(tuple(page.locator("header > .logo, h1, nav button").evaluate_all(
+            "all => all.map(item => item.getBoundingClientRect().left)")
+            + page.locator("header > button").evaluate_all(
+                "all => all.map(item => document.documentElement.clientWidth - item.getBoundingClientRect().right)")))
+    assert len(places) == 1
+
+
+@pytest.mark.parametrize("width", [390, 900, 1440])
+def test_task_page_lines_up_with_the_header(tossup, width):
+    tossup.add("Backlog", "One")
+    page = tossup.open(width=width)
+
+    def margins(selector):
+        return page.locator(selector).first.evaluate(
+            "item => [item.getBoundingClientRect().left, document.documentElement.clientWidth - item.getBoundingClientRect().right]")
+
+    assert margins("#cards .card")[0] == 9
+    page.locator("#cards .card").first.click()
+    margin = pytest.approx(min(27, width * .04), abs=.5)
+    assert margins("#title") == [margin, margin]
+    assert [margins(".bar .danger")[0], margins(".bar .primary")[1], margins("#toggle")[1]] == [margin] * 3

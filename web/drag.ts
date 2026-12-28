@@ -224,7 +224,7 @@ export class CardDrag {
 
 function over(zone: HTMLElement, drag: Drag): boolean {
   // The queue takes cards where it will rest, even while it is still sliding in.
-  if (zone.dataset.zone === "scroll") return drag.pointerX >= zone.offsetLeft && drag.pointerY >= zone.offsetTop;
+  if (zone.dataset.zone === "scroll") return !zone.inert && drag.pointerX >= zone.offsetLeft && drag.pointerY >= zone.offsetTop;
   const box = zone.getBoundingClientRect();
   return drag.pointerX >= box.left && drag.pointerX <= box.right && drag.pointerY >= box.top && drag.pointerY <= box.bottom;
 }

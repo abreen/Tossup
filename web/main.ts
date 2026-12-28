@@ -296,6 +296,7 @@ function drawWaiting(tasks: Task[]) {
 
 let lent = false, putAway = 0;
 const queueCovers = matchMedia("(max-width: 1000px)");  // As in board.css. On a narrow page it hides the task.
+const phone = matchMedia("(max-width: 620px)");  // As in board.css.
 const SEE_IT_LAND = 450;  // How long a queue opened for a drag stays after a drop in it, in ms.
 
 function setQueue(open: boolean) {
@@ -315,7 +316,8 @@ toggle.onclick = () => {
 
 function lifted() {
   clearTimeout(putAway);
-  if (queueOpen()) return;
+  // On a phone it would hide the Backlog the card may be moving within.
+  if (queueOpen() || phone.matches) return;
   setQueue(true);
   lent = true;
 }
