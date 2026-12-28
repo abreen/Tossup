@@ -1,10 +1,25 @@
 """Operator transitions and worker reports share a persistent task history."""
 
-import json, time, uuid
+import json
+import time
+import uuid
 from pathlib import Path
+
 from .core import Refused
 from .projects import Projects, git
 
+EVIDENCE = {
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".mp4",
+    ".mov",
+    ".webm",
+    ".wav",
+    ".txt",
+    ".log",
+}
 COLUMNS = [
     "Backlog",
     "Ready",
@@ -73,6 +88,8 @@ CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,percent REAL,reset RE
             if action in ("Ready", "Backlog", "Edit", "Delete", "Top"):
                 self.get(db, task, ["Ready", "Backlog"])
                 if action == "Delete":
+                    if r["tree"]:
+                        raise Refused("Use Discard for a task with a worktree")
                     db.execute("DELETE FROM tasks WHERE id=?", (task,))
                     return
                 if action == "Edit":
@@ -123,18 +140,34 @@ CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,percent REAL,reset RE
                 ).fetchone()[0] >= settings.get("pool", 2):
                     continue
                 run = uuid.uuid4().hex
+                recycle = None
+                if not r["tree"]:
+                    candidate = db.execute(
+                        "SELECT * FROM tasks WHERE stage='Done' AND project=? AND tree!='' AND tree NOT IN (SELECT root FROM requests) ORDER BY id LIMIT 1",
+                        (r["project"],),
+                    ).fetchone()
+                    if candidate:
+                        recycle = dict(candidate)
+                        db.execute(
+                            "UPDATE tasks SET tree='' WHERE id=?", (candidate["id"],)
+                        )
                 db.execute(
                     "UPDATE tasks SET stage='Working',model=?,run=?,report='' WHERE id=?",
                     (model, run, r["id"]),
                 )
-                return dict(r, run=run, model=model, stage="Working")
+                return dict(r, run=run, model=model, stage="Working", recycle=recycle)
 
     def prepare(self, r):
         root = Path(r["root"])
         if not r["tree"]:
             branch = f"task-{r['id']}-{r['run'][:6]}"
             tree = root.parent / (root.name + "-" + branch)
-            git(root, "worktree", "add", "-b", branch, str(tree), r["base"])
+            prior = r.get("recycle")
+            if prior and self.reusable(prior, r["project"]):
+                tree = Path(prior["tree"])
+                git(tree, "switch", "-c", branch, r["base"])
+            else:
+                git(root, "worktree", "add", "-b", branch, str(tree), r["base"])
             r.update(tree=str(tree), branch=branch)
             with self.c.transaction() as db:
                 db.execute(
@@ -147,6 +180,44 @@ CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,percent REAL,reset RE
         ):
             raise Refused("Worker checkout changed")
         return Path(r["tree"])
+
+    def reusable(self, prior, project):
+        tree = Path(prior["tree"])
+        try:
+            return (
+                tree.is_dir()
+                and self.projects.find(tree)["name"] == project
+                and git(tree, "branch", "--show-current") == prior["branch"]
+                and git(tree, "rev-parse", "HEAD") == prior["tip"]
+                and not git(tree, "status", "--porcelain")
+                and str(tree) not in self.projects.assets(tree, "list").values()
+            )
+        except (OSError, Refused):
+            return False
+
+    def attach(self, task, root, file, marks=()):
+        import hashlib
+        import shutil
+
+        source = (root / file).resolve(strict=True)
+        if not source.is_relative_to(root) or source.suffix.lower() not in EVIDENCE:
+            raise Refused("Use project images, recordings or text")
+        with source.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        folder = Path(self.c.database).parent / "attachments"
+        folder.mkdir(exist_ok=True)
+        dest = folder / (digest + source.suffix.lower())
+        if not dest.exists():
+            temp = folder / uuid.uuid4().hex
+            shutil.copyfile(source, temp)
+            temp.replace(dest)
+        with self.c.transaction() as db:
+            self.log(
+                db,
+                task,
+                "attachment",
+                json.dumps(dict(file=dest.name, name=source.name, marks=list(marks))),
+            )
 
     def report(self, run, kind, text):
         with self.c.transaction() as db:
@@ -186,6 +257,22 @@ CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,percent REAL,reset RE
                 (run,),
             )
 
+    def insist(self, run, reason):
+        with self.c.transaction() as db:
+            previous = db.execute(
+                "SELECT * FROM permissions WHERE run=? ORDER BY id DESC LIMIT 1", (run,)
+            ).fetchone()
+            if (
+                not previous
+                or previous["decision"] != "deny"
+                or previous["reason"] == "expired"
+            ):
+                raise Refused("No recent denial")
+            request = json.loads(previous["request"])
+            if "appeal" in request:
+                raise Refused("Already reconsidered")
+        return self.ask(run, dict(appeal=reason, original=request))
+
     def ask(self, run, request, timeout=3000):
         with self.c.transaction() as db:
             r = db.execute(
@@ -193,6 +280,17 @@ CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,percent REAL,reset RE
             ).fetchone()
             if not r:
                 raise Refused("Inactive worker")
+            prior = db.execute(
+                "SELECT * FROM permissions WHERE run=? ORDER BY id DESC LIMIT 1", (run,)
+            ).fetchone()
+            if prior and prior["decision"] == "allow":
+                original = json.loads(prior["request"]).get("original")
+                if original and self.same_action(original, request):
+                    db.execute(
+                        "UPDATE permissions SET decision='used' WHERE id=?",
+                        (prior["id"],),
+                    )
+                    return "allow", ""
             i = db.execute(
                 "INSERT INTO permissions(run,task,request) VALUES(?,?,?)",
                 (run, r[0], json.dumps(request)),
@@ -212,6 +310,12 @@ CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,percent REAL,reset RE
                     return tuple(row)
             time.sleep(0.25)
 
+    @staticmethod
+    def same_action(a, b):
+        return {k: v for k, v in a.items() if k != "id"} == {
+            k: v for k, v in b.items() if k != "id"
+        }
+
     def answer(self, i, decision, reason=""):
         if decision not in ("allow", "deny"):
             raise ValueError(decision)
@@ -221,20 +325,89 @@ CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,percent REAL,reset RE
                 (decision, reason, i),
             ).rowcount:
                 raise Refused("Already resolved")
+            r = db.execute(
+                "SELECT task,request FROM permissions WHERE id=?", (i,)
+            ).fetchone()
+            self.log(
+                db,
+                r["task"],
+                "operator",
+                decision + " " + r["request"] + " " + (reason or ""),
+            )
+
+    def discard(self, task):
+        with self.c.transaction() as db:
+            t = self.get(db, task, ["Stuck", "Review", "Backlog"])
+            if (
+                t["run"]
+                or db.execute(
+                    "SELECT 1 FROM requests WHERE root=?", (t["tree"],)
+                ).fetchone()
+            ):
+                raise Refused("Task still active")
+            if t["tree"]:
+                tree = Path(t["tree"])
+                p = db.execute(
+                    "SELECT root FROM projects WHERE name=?", (t["project"],)
+                ).fetchone()
+                if (
+                    not p
+                    or not t["branch"].startswith(f"task-{task}-")
+                    or git(tree, "branch", "--show-current") != t["branch"]
+                    or git(
+                        tree, "rev-parse", "--path-format=absolute", "--git-common-dir"
+                    )
+                    != git(
+                        p[0], "rev-parse", "--path-format=absolute", "--git-common-dir"
+                    )
+                ):
+                    raise Refused("Task branch or repository changed")
+                for app in self.c.apps.values():
+                    if hasattr(app, "conflicts") and app.conflicts(tree):
+                        raise Refused("Close the application first")
+                git(p[0], "worktree", "remove", "--force", str(tree))
+                git(p[0], "branch", "-D", t["branch"])
+                db.execute(
+                    "DELETE FROM assets WHERE project=? AND owner=?",
+                    (t["project"], t["tree"]),
+                )
+            db.execute("DELETE FROM tasks WHERE id=?", (task,))
+
+    def recover(self, session):
+        with self.c.transaction() as db:
+            interrupted = db.execute(
+                "SELECT reason FROM requests WHERE session=? AND phase='merging'",
+                (session,),
+            ).fetchone()
+            if interrupted:
+                task = int(interrupted[0])
+                self.get(db, task, ["Merging"])
+                db.execute(
+                    "DELETE FROM requests WHERE phase='merging' AND reason=?",
+                    (str(task),),
+                )
+                db.execute("UPDATE tasks SET stage='Review' WHERE id=?", (task,))
+                self.log(db, task, "operator", "Interrupted merge returned for review")
+                return
+        self.c.reconcile(session)
 
     def merge(self, task):
         with self.c.transaction() as db:
             r = self.get(db, task, ["Review"])
-            if db.execute("SELECT 1 FROM requests").fetchone():
-                raise Refused("Release resources before merging")
+            root = db.execute(
+                "SELECT root FROM projects WHERE name=?", (r["project"],)
+            ).fetchone()[0]
+            if db.execute(
+                "SELECT 1 FROM requests WHERE root IN (?,?)", (root, r["tree"])
+            ).fetchone():
+                raise Refused("Release resources in these two worktrees before merging")
             barrier = f"merge-{task}"
-            db.execute(
-                "INSERT INTO requests VALUES(?,?,?,'busy','merge')",
-                (
-                    barrier,
-                    r["tree"],
-                    json.dumps(dict.fromkeys(self.c.servers.values())),
-                ),
+            db.executemany(
+                "INSERT INTO requests VALUES(?,?,'{}','merging',?)",
+                [
+                    (barrier, root, str(task)),
+                    (barrier + "-worker", r["tree"], str(task)),
+                ],
             )
             db.execute("UPDATE tasks SET stage='Merging' WHERE id=?", (task,))
         try:
@@ -249,17 +422,22 @@ CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,percent REAL,reset RE
             if git(root, "status", "--porcelain") or git(tree, "status", "--porcelain"):
                 raise Refused("Clean both worktrees")
             for app in self.c.apps.values():
-                if hasattr(app, "process") and app.process():
+                if hasattr(app, "conflicts") and app.conflicts(root, tree):
                     raise Refused("Close applications before merge")
             self.projects.assets(tree, "merge")
             git(root, "merge", "--ff-only", r["tip"])
         except Exception as exc:
             with self.c.transaction() as db:
                 db.execute("UPDATE tasks SET stage='Review' WHERE id=?", (task,))
-                db.execute("DELETE FROM requests WHERE session=?", (barrier,))
+                db.execute(
+                    "DELETE FROM requests WHERE phase='merging' AND reason=?",
+                    (str(task),),
+                )
                 self.log(db, task, "factory", str(exc))
             raise
         with self.c.transaction() as db:
-            db.execute("DELETE FROM requests WHERE session=?", (barrier,))
+            db.execute(
+                "DELETE FROM requests WHERE phase='merging' AND reason=?", (str(task),)
+            )
             self.log(db, task, "operator", "Merged " + r["tip"])
             db.execute("UPDATE tasks SET stage='Done' WHERE id=?", (task,))

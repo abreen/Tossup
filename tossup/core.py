@@ -50,6 +50,18 @@ class Coordinator:
             raise Refused("Specify a session and registered resources")
         if adopt_pid is not None and (len(targets) != 1 or session != "operator"):
             raise Refused("Only the operator may adopt one process")
+        for resource, target in targets.items():
+            app = self.apps.get(resource)
+            if (
+                target is not None
+                and hasattr(app, "requirements")
+                and adopt_pid is None
+            ):
+                missing = set(app.requirements(Path(root), target)) - targets.keys()
+                if missing:
+                    raise Refused(
+                        f"Include {sorted(missing)} in the reservation with a null target"
+                    )
         encoded = json.dumps(targets, sort_keys=True)
         until = time.monotonic() + wait
         with self.transaction() as db:
@@ -69,9 +81,17 @@ class Coordinator:
                         if row["phase"] != "queued":
                             return row["phase"]
                         break
-                    blocked |= bool(targets.keys() & json.loads(row["targets"]).keys())
+                    if row["phase"] == "merging":
+                        blocked |= Path(root) == Path(row["root"])
+                    else:
+                        blocked |= bool(
+                            targets.keys() & json.loads(row["targets"]).keys()
+                        )
                 else:
                     raise Refused("Reservation was cancelled")
+                if blocked and adopt_pid is not None:
+                    db.execute("DELETE FROM requests WHERE session=?", (session,))
+                    return "Release the conflicting reservation before adopting this process"
                 if not blocked:
                     self.phase(db, session, "preparing")
                     break
@@ -154,11 +174,34 @@ class Coordinator:
                 raise Refused(f"Acquire {resource} together with {companions}")
             self.phase(db, session, "busy")
         with self.protect(session, "owned"):
-            self.apps[resource].verify(root, targets[resource])
+            if resource in self.apps:
+                self.apps[resource].verify(root, targets[resource])
             yield root, targets[resource]
+
+    def drop_companions(self, session, *names):
+        """End an exclusive quiet period after the application confirms completion."""
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT targets FROM requests WHERE session=? AND phase='busy'",
+                (session,),
+            ).fetchone()
+            if not row:
+                raise Refused("No lifecycle action")
+            targets = json.loads(row[0])
+            for name in names:
+                if targets.get(name) is None:
+                    targets.pop(name, None)
+            db.execute(
+                "UPDATE requests SET targets=? WHERE session=?",
+                (json.dumps(targets, sort_keys=True), session),
+            )
 
     def release(self, session, close=None):
         with self.transaction() as db:
+            if close is not None:
+                _, held = self.owner(db, session)
+                if held.get(close) is None:
+                    raise Refused("Acquire the application before closing it")
             if db.execute(
                 "DELETE FROM requests WHERE session=? AND phase='queued'", (session,)
             ).rowcount:

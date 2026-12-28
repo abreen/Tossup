@@ -51,10 +51,28 @@ def hook(c, event, key):
         return
 
 
-def serve(c, key, root):
+def server(c, key, root):
+    import asyncio
+    import functools
+
     from mcp.server.fastmcp import FastMCP
 
-    api = FastMCP("Tossup")
+    class LocalTools(FastMCP):
+        # Application lifecycle and Git calls can block or run their own async clients.
+        def tool(self, **options):
+            register = super().tool(**options)
+
+            def decorate(fn):
+                @functools.wraps(fn)
+                async def run(*args, **kwargs):
+                    return await asyncio.to_thread(fn, *args, **kwargs)
+
+                register(run)
+                return fn
+
+            return decorate
+
+    api = LocalTools("Tossup")
 
     @api.tool()
     def status() -> dict:
@@ -63,6 +81,8 @@ def serve(c, key, root):
     @api.tool()
     def acquire(targets: dict[str, str | None], wait: float = 0) -> str:
         """Map each resource to a checkout-relative target or an empty string. Null reserves a companion without opening it or authorizing calls. Retry queued requests with identical arguments."""
+        if os.environ.get("TOSSUP_CODE_ONLY"):
+            raise Refused("This client is limited to code tasks")
         return c.acquire(key, root, targets, wait)
 
     @api.tool()
@@ -78,9 +98,8 @@ def serve(c, key, root):
         c.release(key)
         return "released"
 
-    from .projects import asset_tools
-
     from .board import Board
+    from .projects import asset_tools
     from .workers import worker_tools
 
     worker_tools(api, Board(c), key, root)
@@ -88,7 +107,7 @@ def serve(c, key, root):
     for name, app in c.apps.items():
         if hasattr(app, "tools"):
             app.tools(api, c, key, root)
-    api.run()
+    return api
 
 
 def main():
@@ -106,6 +125,29 @@ def main():
             from .workers import hooks
 
             print(json.dumps({"hooks": hooks(args[0])}, indent=2))
+        elif command == "check":
+            from .workers import connections
+
+            config = json.loads((home / "settings.json").read_text("utf8"))
+            for agent in ("codex", "claude"):
+                connections(config, agent)
+            with c.transaction() as db:
+                if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise Refused("Database integrity check failed")
+            for name, app in c.apps.items():
+                if hasattr(app, "check"):
+                    app.check()
+            print(
+                json.dumps(
+                    dict(
+                        database="ok",
+                        servers=c.servers,
+                        requests=c.status(),
+                        apps=list(c.apps),
+                    ),
+                    indent=2,
+                )
+            )
         elif command == "status":
             print(json.dumps(c.status(), indent=2))
         elif command in {"register", "archive", "restore", "staged", "projects"}:
@@ -123,11 +165,11 @@ def main():
         elif command == "hook":
             hook(c, json.load(sys.stdin), os.environ["TOSSUP_SESSION"])
         elif command == "mcp":
-            serve(
+            server(
                 c,
                 os.environ["TOSSUP_SESSION"],
                 Path(os.environ["TOSSUP_ROOT"]).resolve(strict=True),
-            )
+            ).run()
         elif command == "run":
             import subprocess
             import uuid
@@ -147,7 +189,9 @@ def main():
                     c.release(key)
             raise SystemExit(code)
         else:
-            raise Refused("Use run, mcp, status or hook")
+            raise Refused(
+                "Commands: desktop, check, status, preview, run, projects, register, archive, restore, staged, mcp, hook"
+            )
     except Exception as error:
         print(f"Tossup refused: {error}", file=sys.stderr)
         raise SystemExit(2)

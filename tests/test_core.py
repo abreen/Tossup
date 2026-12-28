@@ -47,3 +47,29 @@ def test_fault(tmp_path):
     c.reconcile("a")
     c.release("b")
     assert not c.status()
+
+
+def test_cancellation(tmp_path):
+    import time
+
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c.acquire("a", tmp_path, {"device": ""})
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(c.acquire, "b", tmp_path, {"device": ""}, 2)
+        for _ in range(100):
+            if len(c.status()) == 2:
+                break
+            time.sleep(0.01)
+        c.release("b")
+        c.release("a")
+        with pytest.raises(Refused):
+            pending.result()
+        assert not c.status()
+
+
+def test_companions(tmp_path):
+    c = Coordinator(tmp_path / "db", {"app": "device", "other": "quiet"})
+    c.acquire("a", tmp_path, {"device": "", "quiet": None})
+    with pytest.raises(Refused):
+        c.begin("a", "other", "x", tmp_path)
+    assert c.acquire("b", tmp_path, {"quiet": ""}) == "queued"

@@ -1,6 +1,7 @@
 """Project membership comes from Git. Asset ownership survives application handoff."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -9,7 +10,22 @@ from .core import Refused
 
 def git(root, *args):
     result = subprocess.run(
-        ["git", "-C", root, *args], capture_output=True, encoding="utf8", timeout=1800
+        ["git", "-C", root, *args],
+        capture_output=True,
+        encoding="utf8",
+        timeout=1800,
+        env={
+            k: v
+            for k, v in os.environ.items()
+            if k
+            not in (
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_COMMON_DIR",
+                "GIT_INDEX_FILE",
+                "GIT_PREFIX",
+            )
+        },
     )
     if result.returncode:
         raise Refused(result.stderr)
@@ -89,6 +105,21 @@ class Projects:
 
     def assets(self, root, action, paths=()):
         root = Path(root).resolve()
+        if action == "staged" and os.getenv("GIT_INDEX_FILE"):
+            index = (root / os.environ["GIT_INDEX_FILE"]).resolve()
+            if (
+                index
+                != Path(
+                    git(
+                        root,
+                        "rev-parse",
+                        "--path-format=absolute",
+                        "--git-path",
+                        "index",
+                    )
+                ).resolve()
+            ):
+                raise Refused("Stage files before committing a partial selection")
         p = self.find(root)
         project = p["name"]
         main = p["branch"]
@@ -138,6 +169,9 @@ class Projects:
                     db.execute(
                         "UPDATE assets SET used=1 WHERE project=? AND file=?", key
                     )
+                elif row["base"] is None:
+                    # Offline snapshot. Keep the claim until the owner explicitly releases it.
+                    continue
                 elif row["used"] or row["base"] != git(
                     root, "ls-tree", main, "--", row["file"]
                 ):

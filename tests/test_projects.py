@@ -1,4 +1,5 @@
 import pytest
+
 from tossup.projects import Refused, git
 
 
@@ -22,3 +23,36 @@ def test_checkout(project):
         p.find(other)
     p.archive("lab", False)
     assert p.find(other)["name"] == "lab"
+
+
+def test_staged_hook_in_linked_worktree(project):
+    import sys
+
+    p, root = project
+    linked = root.parent / "checkout"
+    git(root, "worktree", "add", "-b", "work", str(linked))
+    import json
+
+    import pytest
+
+    settings = root.parent / "settings.json"
+    settings.write_text(json.dumps({"servers": {"app": "device"}}))
+    from tossup.cli import load
+    from tossup.projects import Projects
+
+    local = Projects(load(root.parent))
+    local.register("lab", root, [".bin"])
+    hooks = root.parent / "empty"
+    hooks.mkdir()
+    script = hooks / "pre-commit"
+    script.write_text(
+        f"#!/bin/sh\nTOSSUP_HOME='{root.parent.as_posix()}' '{sys.executable.replace(chr(92), '/')}' -m tossup.cli staged\n",
+        newline="\n",
+    )
+    script.chmod(0o755)
+    (linked / "one.bin").write_bytes(b"one")
+    git(linked, "add", "one.bin")
+    with pytest.raises(Refused, match="Claim one.bin"):
+        git(linked, "commit", "-m", "unowned")
+    local.assets(linked, "claim", ["one.bin"])
+    git(linked, "commit", "-m", "owned")

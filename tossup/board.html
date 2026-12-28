@@ -1,54 +1,448 @@
-<!doctype html><html lang=en><meta charset=utf-8><title>Tossup · Work board</title>
-<style>
-*{box-sizing:border-box}body{font:14px/1.5 "Segoe UI",sans-serif;background:#eff3f1;color:#172f33;margin:0}header,nav,form,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{padding:18px 28px;background:#173438;color:white}h1{font-size:21px;letter-spacing:-.6px;margin:0 auto 0 0}nav,form,details,#alerts{margin:16px 28px}button,input,textarea,select{font:inherit;border-radius:7px;border:1px solid #c8d5d0;padding:7px 11px;background:white;color:inherit}button{cursor:pointer;color:#20463f;font-weight:600}button:hover{background:#daf7ee}.primary{background:#99e6ce;border-color:transparent}main{display:flex;gap:14px;overflow:auto;padding:0 28px 20px;min-height:48vh}section{flex:1 0 245px;background:#e3eae7;border-radius:12px;padding:12px}article{background:white;border:1px solid #d5e1dc;border-radius:9px;margin:10px 0;padding:14px;cursor:pointer;overflow-wrap:anywhere;box-shadow:0 2px 4px #0c362008}article:hover{border-color:#1f7268}small{color:#516b69}h3{margin:6px 0;font-size:16px}dialog{width:min(650px,90vw);border:0;border-radius:15px;color:inherit;padding:24px}dialog::backdrop{background:#102a3180}pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer;font-weight:600}textarea{flex:1}#alerts article{border-left:5px solid #d1994b}#warning{color:#ffc49d}
-</style>
-<header><h1>Tossup &nbsp; / &nbsp; Work board</h1><span id=warning></span><span id=usage></span><button id=toggle></button></header>
-<details open><summary>Resources and queue</summary><div id=resources></div><button id=reserve>Reserve for myself</button></details>
-<details><summary>Projects</summary><div id=projects></div><button id=register>Register checkout</button></details>
-<div id=alerts></div>
-<form id=create><select id=project required></select><input id=titleBox placeholder="Task title" required maxlength=200><textarea id=brief rows=1 placeholder="Brief"></textarea><select id=model></select><button class=primary>Add to backlog</button></form>
-<main id=lanes></main><dialog id=card></dialog>
-<script>
-const $=id=>document.getElementById(id),key=location.hash.slice(1)
-let data
-function node(parent,tag,text,cls=''){let el=document.createElement(tag);el.textContent=text;el.className=cls;parent.append(el);return el}
-function btn(parent,text,fn){let el=node(parent,'button',text);el.onclick=fn}
-async function api(body){let res=await fetch('/api',{headers:{'x-tossup':key,'Content-Type':'application/json'},method:body?'POST':'GET',body:JSON.stringify(body)});let x=await res.json();if(!res.ok)throw Error(x);return x}
-async function send(op,args={}){try{let r=await api({op,...args});if(r)alert(r);$('card').close();await refresh()}catch(e){alert(e)}}
-function options(id,items){let el=$(id),val=el.value;if(JSON.stringify(items)==el.dataset.items)return;el.dataset.items=JSON.stringify(items);el.replaceChildren(...items.map(x=>new Option(x||'Default model',x)));if(items.includes(val))el.value=val}
-function openTask(t){
- let d=$('card');d.replaceChildren();btn(d,'Close',()=>d.close());node(d,'h2',t.title);node(d,'pre',t.brief);node(d,'small',[t.project,t.model,t.tree,t.tip,t.tokens+' tokens','$'+t.cost.toFixed(3)].join(' · '))
- let actions=node(d,'nav',''),task=t.id
- let names=['Note']
- if(['Backlog','Ready'].includes(t.stage))names.push('Edit','Top',t.stage==='Ready'?'Backlog':'Ready','Delete')
- if(['Needs you','Stuck','Review'].includes(t.stage))names.push('Resume')
- if(t.stage==='Review')names.push('Merge')
- if(t.stage==='Working')names.push('Stop')
- for(let op of names)btn(actions,op,()=>{
- if(['Merge','Delete','Stop'].includes(op)&&!confirm(op+' task '+task+'?'))return
- if(op==='Edit'){let title=prompt('Title',t.title),brief=prompt('Brief',t.brief),model=prompt('Model',t.model);if([title,brief,model].includes(null))return;return send(op,{task,title,brief,model})}
- let text=['Note','Resume'].includes(op)?prompt('Message to worker'):''
- if(text!==null)send(op,op==='Merge'?{task}:{task,text})})
- for(let h of data.history.filter(x=>x.task===task)){node(d,'small',new Date(h.at*1000).toLocaleString()+' · '+h.author);node(d,'pre',h.body)}
- d.showModal()
-}
-async function refresh(){
- try{data=await api();$('warning').textContent=''}catch(e){$('warning').textContent=e.message;return}
- $('toggle').textContent=data.paused?'Resume factory':'Pause factory'
- $('usage').textContent=data.usage.map(x=>x.provider+' '+x.percent+'%').join(' · ')
- for(let id of ['projects','resources','alerts','lanes'])$(id).replaceChildren()
- node($('resources'),'p',Object.values(data.servers).join('  ·  '))
- for(let r of data.queue){let row=node($('resources'),'p',r.phase+' · '+r.session+' · '+r.root+' · '+JSON.stringify(r.targets)+' · '+r.active+' calls '+r.reason,'row')
- btn(row,'Release',()=>send('Release',{session:r.session}));btn(row,'Recover',()=>{if(confirm('Have you checked the process, saved edits and confirmed no work remains in flight?'))send('Recover',{session:r.session})})}
- for(let p of data.projects){let row=node($('projects'),'p',p.name+' · '+p.root,'row');btn(row,p.archived?'Restore':'Archive',()=>send('Archive',{name:p.name,archived:!p.archived}))}
- for(let a of data.permissions){let box=node($('alerts'),'article','Task #'+a.task+' requests permission');node(box,'pre',a.request);for(let decision of ['allow','deny'])btn(box,decision,()=>send('Answer',{i:a.id,decision,reason:decision==='deny'?prompt('Reason'):''}))}
- options('project',data.projects.filter(p=>!p.archived).map(p=>p.name));options('model',['',...data.models])
- for(let col of data.columns){let list=data.tasks.filter(t=>t.stage===col),lane=node($('lanes'),'section','');node(lane,'strong',col+'   '+list.length)
- for(let t of list){let box=node(lane,'article','');node(box,'small','#'+t.id+' · '+t.project);node(box,'h3',t.title);node(box,'small',t.model||'Default model');box.onclick=()=>openTask(t)}}
-}
-$('create').onsubmit=e=>{e.preventDefault();send('Add',{project:$('project').value,title:$('titleBox').value,brief:$('brief').value,model:$('model').value})}
-$('register').onclick=()=>{let name=prompt('Name'),root=prompt('Primary worktree'),ext=prompt('Claimable extensions, comma separated');if(name&&root)send('Register',{name,root,extensions:(ext||'').split(',').map(x=>x.trim()).filter(Boolean)})}
-$('toggle').onclick=()=>send('Pause',{paused:!data.paused})
-$('reserve').onclick=()=>{let root=prompt('Worktree'),resource=prompt('Resource'),target=prompt('Relative target','');let pid=prompt('Existing operator process ID, or leave blank to prepare normally');if(root&&resource&&target!==null&&pid!==null)send('Reserve',{root,targets:{[resource]:target},pid:pid?Number(pid):null})}
-refresh();setInterval(refresh,3000)
-</script></html>
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Tossup · Work board</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font:
+        14px/1.5 "Segoe UI",
+        sans-serif;
+      background: #eff3f1;
+      color: #172f33;
+      margin: 0;
+    }
+    header,
+    nav,
+    form,
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    header {
+      padding: 18px 28px;
+      background: #173438;
+      color: white;
+    }
+    h1 {
+      font-size: 21px;
+      letter-spacing: -0.6px;
+      margin: 0 auto 0 0;
+    }
+    nav,
+    form,
+    details,
+    #alerts {
+      margin: 16px 28px;
+    }
+    button,
+    input,
+    textarea,
+    select {
+      font: inherit;
+      border-radius: 7px;
+      border: 1px solid #c8d5d0;
+      padding: 7px 11px;
+      background: white;
+      color: inherit;
+    }
+    button {
+      cursor: pointer;
+      color: #20463f;
+      font-weight: 600;
+    }
+    button:hover {
+      background: #daf7ee;
+    }
+    .primary {
+      background: #99e6ce;
+      border-color: transparent;
+    }
+    main {
+      display: flex;
+      gap: 14px;
+      overflow: auto;
+      padding: 0 28px 20px;
+      min-height: 48vh;
+    }
+    section {
+      flex: 1 0 245px;
+      background: #e3eae7;
+      border-radius: 12px;
+      padding: 12px;
+    }
+    article {
+      background: white;
+      border: 1px solid #d5e1dc;
+      border-radius: 9px;
+      margin: 10px 0;
+      padding: 14px;
+      cursor: pointer;
+      overflow-wrap: anywhere;
+      box-shadow: 0 2px 4px #0c362008;
+    }
+    article:hover {
+      border-color: #1f7268;
+    }
+    small {
+      color: #516b69;
+    }
+    h3 {
+      margin: 6px 0;
+      font-size: 16px;
+    }
+    dialog {
+      width: min(650px, 90vw);
+      border: 0;
+      border-radius: 15px;
+      color: inherit;
+      padding: 24px;
+    }
+    dialog::backdrop {
+      background: #102a3180;
+    }
+    pre {
+      font: inherit;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    textarea {
+      flex: 1;
+    }
+    #alerts article {
+      border-left: 5px solid #d1994b;
+    }
+    #warning {
+      color: #ffc49d;
+    }
+  </style>
+  <header>
+    <h1>Tossup &nbsp; / &nbsp; Work board</h1>
+    <span id="warning"></span><span id="usage"></span
+    ><button id="toggle"></button>
+  </header>
+  <details open>
+    <summary>Resources and queue</summary>
+    <div id="resources"></div>
+    <button id="reserve">Reserve for myself</button>
+  </details>
+  <details>
+    <summary>Projects</summary>
+    <div id="projects"></div>
+    <button id="register">Register checkout</button>
+  </details>
+  <div id="alerts"></div>
+  <form id="create">
+    <select id="project" required></select
+    ><input
+      id="titleBox"
+      placeholder="Task title"
+      required
+      maxlength="200"
+    /><textarea id="brief" rows="1" placeholder="Brief"></textarea
+    ><select id="model"></select
+    ><button class="primary">Add to backlog</button>
+  </form>
+  <main id="lanes"></main>
+  <dialog id="card"></dialog>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      key = location.hash.slice(1);
+    let data;
+    function node(parent, tag, text, cls = "") {
+      let el = document.createElement(tag);
+      el.textContent = text;
+      el.className = cls;
+      parent.append(el);
+      return el;
+    }
+    function btn(parent, text, fn) {
+      let el = node(parent, "button", text);
+      el.onclick = fn;
+    }
+    async function api(body) {
+      let res = await fetch("/api", {
+        headers: { "x-tossup": key, "Content-Type": "application/json" },
+        method: body ? "POST" : "GET",
+        body: JSON.stringify(body),
+      });
+      let x = await res.json();
+      if (!res.ok) throw Error(x);
+      return x;
+    }
+    async function send(op, args = {}) {
+      try {
+        let r = await api({ op, ...args });
+        if (r) alert(r);
+        if (op === "Add") {
+          $("titleBox").value = "";
+          $("brief").value = "";
+        }
+        $("card").close();
+        await refresh();
+      } catch (e) {
+        alert(e);
+      }
+    }
+    function options(id, items) {
+      let el = $(id),
+        val = el.value;
+      if (JSON.stringify(items) == el.dataset.items) return;
+      el.dataset.items = JSON.stringify(items);
+      el.replaceChildren(
+        ...items.map((x) => new Option(x || "Default model", x)),
+      );
+      if (items.includes(val)) el.value = val;
+    }
+    function openTask(t) {
+      let d = $("card");
+      d.replaceChildren();
+      btn(d, "Close", () => d.close());
+      node(d, "h2", t.title);
+      node(d, "pre", t.brief);
+      node(
+        d,
+        "small",
+        [
+          t.project,
+          t.model,
+          t.tree,
+          t.tip,
+          t.tokens + " tokens",
+          "$" + t.cost.toFixed(3),
+        ].join(" · "),
+      );
+      let actions = node(d, "nav", ""),
+        task = t.id;
+      let names = ["Note"];
+      if (["Backlog", "Ready"].includes(t.stage))
+        names.push(
+          "Edit",
+          "Top",
+          t.stage === "Ready" ? "Backlog" : "Ready",
+          "Delete",
+        );
+      if (["Needs you", "Stuck", "Review"].includes(t.stage))
+        names.push("Resume");
+      if (t.stage === "Review") names.push("Merge");
+      if (t.tree && ["Review", "Stuck", "Backlog"].includes(t.stage))
+        names.push("Discard");
+      if (t.stage === "Working") names.push("Stop");
+      for (let op of names)
+        btn(actions, op, () => {
+          if (
+            op === "Discard" &&
+            !confirm(
+              "Permanently remove this local task branch, worktree and uncommitted files?",
+            )
+          )
+            return;
+          if (
+            ["Merge", "Delete", "Stop"].includes(op) &&
+            !confirm(op + " task " + task + "?")
+          )
+            return;
+          if (op === "Edit") {
+            let title = prompt("Title", t.title),
+              brief = prompt("Brief", t.brief),
+              model = prompt("Model", t.model);
+            if ([title, brief, model].includes(null)) return;
+            return send(op, { task, title, brief, model });
+          }
+          let text = ["Note", "Resume"].includes(op)
+            ? prompt("Message to worker")
+            : "";
+          if (text !== null)
+            send(op, op === "Merge" ? { task } : { task, text });
+        });
+      for (let h of data.history.filter((x) => x.task === task)) {
+        node(
+          d,
+          "small",
+          new Date(h.at * 1000).toLocaleString() + " · " + h.author,
+        );
+        if (h.author === "attachment") {
+          let a = JSON.parse(h.body);
+          btn(d, a.name, () => send("Open", { id: h.id }));
+          if (/\.(mp4|webm|mov)$/i.test(a.file)) {
+            const player = node(d, "video", "");
+            player.controls = true;
+            player.style.width = "100%";
+            player.hidden = true;
+            btn(d, "Preview recording", async () => {
+              if (player.hidden) {
+                const res = await fetch("/api", {
+                  method: "POST",
+                  headers: {
+                    "x-tossup": key,
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify({ op: "Preview", id: h.id }),
+                });
+                if (!res.ok) return alert(await res.json());
+                player.src = URL.createObjectURL(await res.blob());
+                player.hidden = false;
+                d.addEventListener(
+                  "close",
+                  () => {
+                    player.pause();
+                    URL.revokeObjectURL(player.src);
+                  },
+                  { once: true },
+                );
+              }
+              player.play().catch(() => {});
+            });
+          }
+          node(d, "pre", a.marks.join("\n"));
+        } else node(d, "pre", h.body);
+      }
+      d.showModal();
+    }
+    async function refresh() {
+      try {
+        data = await api();
+        $("warning").textContent = "";
+      } catch (e) {
+        $("warning").textContent = e.message;
+        return;
+      }
+      $("toggle").textContent = data.paused
+        ? "Resume factory"
+        : "Pause factory";
+      $("usage").textContent = data.usage
+        .map((x) => x.provider + " " + x.percent + "%")
+        .join(" · ");
+      for (let id of ["projects", "resources", "alerts", "lanes"])
+        $(id).replaceChildren();
+      node($("resources"), "p", Object.values(data.servers).join("  ·  "));
+      for (let r of data.queue) {
+        let row = node(
+          $("resources"),
+          "p",
+          r.phase +
+            " · " +
+            r.session +
+            " · " +
+            r.root +
+            " · " +
+            JSON.stringify(r.targets) +
+            " · " +
+            r.active +
+            " calls " +
+            r.reason,
+          "row",
+        );
+        btn(row, r.phase === "queued" ? "Cancel" : "Release", () =>
+          send("Release", { session: r.session }),
+        );
+        if (r.session === "operator") {
+          if (r.phase === "queued")
+            btn(row, "Try now", () =>
+              send("Reserve", { root: r.root, targets: r.targets }),
+            );
+          if (r.phase === "owned")
+            for (let name of data.closable)
+              if (r.targets[name] != null)
+                btn(row, "Save and close " + name, () =>
+                  send("Close", { name }),
+                );
+        }
+        btn(row, "Recover", () => {
+          if (
+            confirm(
+              "Have you checked the process, saved edits and confirmed no work remains in flight?",
+            )
+          )
+            send("Recover", { session: r.session });
+        });
+      }
+      for (let p of data.projects) {
+        let row = node($("projects"), "p", p.name + " · " + p.root, "row");
+        btn(row, p.archived ? "Restore" : "Archive", () =>
+          send("Archive", { name: p.name, archived: !p.archived }),
+        );
+      }
+      for (let a of data.permissions) {
+        let box = node(
+          $("alerts"),
+          "article",
+          "Task #" + a.task + " requests permission",
+        );
+        node(box, "pre", a.request);
+        for (let decision of ["allow", "deny"])
+          btn(box, decision, () =>
+            send("Answer", {
+              i: a.id,
+              decision,
+              reason: decision === "deny" ? prompt("Reason") : "",
+            }),
+          );
+      }
+      options(
+        "project",
+        data.projects.filter((p) => !p.archived).map((p) => p.name),
+      );
+      options("model", ["", ...data.models]);
+      for (let col of data.columns) {
+        let list = data.tasks.filter((t) => t.stage === col),
+          lane = node($("lanes"), "section", "");
+        node(lane, "strong", col + "   " + list.length);
+        for (let t of list) {
+          let box = node(lane, "article", "");
+          node(box, "small", "#" + t.id + " · " + t.project);
+          node(box, "h3", t.title);
+          node(box, "small", t.model || "Default model");
+          box.onclick = () => openTask(t);
+        }
+      }
+    }
+    $("create").onsubmit = (e) => {
+      e.preventDefault();
+      send("Add", {
+        project: $("project").value,
+        title: $("titleBox").value,
+        brief: $("brief").value,
+        model: $("model").value,
+      });
+    };
+    $("register").onclick = () => {
+      let name = prompt("Name"),
+        root = prompt("Primary worktree"),
+        ext = prompt("Claimable extensions, comma separated");
+      if (name && root)
+        send("Register", {
+          name,
+          root,
+          extensions: (ext || "")
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean),
+        });
+    };
+    $("toggle").onclick = () => send("Pause", { paused: !data.paused });
+    $("reserve").onclick = () => {
+      let root = prompt("Worktree"),
+        resource = prompt("Resource"),
+        target = prompt("Relative target", "");
+      let pid = prompt(
+        "Existing operator process ID, or leave blank to prepare normally",
+      );
+      if (root && resource && target !== null && pid !== null)
+        send("Reserve", {
+          root,
+          targets: { [resource]: target },
+          pid: pid ? Number(pid) : null,
+        });
+    };
+    refresh();
+    setInterval(refresh, 3000);
+  </script>
+</html>

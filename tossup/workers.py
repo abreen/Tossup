@@ -1,7 +1,13 @@
 """Run the installed clients. The board handles their permission prompts."""
 
-import json, os, sys, subprocess, threading, time
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
+
 from .core import Refused
 
 
@@ -62,8 +68,17 @@ def worker_tools(api, board, key, root):
 
     @api.tool()
     def task_note(text: str, files: list[str] | None = None) -> str:
-        board.report(key, "Note", text + "\n" + "\n".join(files or []))
+        t = current()
+        for file in files or []:
+            board.attach(t["id"], root, file)
+        board.report(key, "Note", text)
         return "recorded"
+
+    @api.tool()
+    def task_insist(reason: str) -> str:
+        """Ask the operator to reconsider the last denial for one matching retry."""
+        decision, why = board.insist(key, reason)
+        return decision + " " + (why or "")
 
     @api.tool()
     def task_ask(question: str) -> str:
@@ -133,24 +148,44 @@ class Factory:
         self.board = board
         self.settings = settings
         self.running = {}
+        self.active = set()
+        self.cancelled = set()
         self.paused = True
 
     def pump(self):
         if not self.paused and (task := self.board.take(self.settings)):
+            self.active.add(task["id"])
             threading.Thread(target=self.work, args=(task,), daemon=True).start()
+
+    def stop(self, task):
+        if task in self.active:
+            self.cancelled.add(task)
+            if p := self.running.get(task):
+                p.terminate()
+            with self.board.c.transaction() as db:
+                db.execute(
+                    "UPDATE permissions SET decision='deny',reason='Stopped' WHERE task=? AND decision IS NULL",
+                    (task,),
+                )
+        else:
+            with self.board.c.transaction() as db:
+                r = self.board.get(db, task, ["Working"])
+            self.board.end(r["run"], "Operator reconciled interrupted worker")
 
     def work(self, t):
         error = ""
         run = t["run"]
         try:
             tree = self.board.prepare(t)
+            started = time.time()
             cfg = self.settings["models"][t["model"]]
             agent = cfg["agent"]
             with self.board.c.transaction() as db:
                 history = [
                     r[0]
                     for r in db.execute(
-                        "SELECT body FROM history WHERE task=? ORDER BY id", (t["id"],)
+                        "SELECT body FROM history WHERE task=? AND author IN ('operator','worker') ORDER BY id",
+                        (t["id"],),
                     )
                 ]
             prompt = (
@@ -166,7 +201,7 @@ class Factory:
                 TOSSUP_SESSION=run,
                 TOSSUP_HOME=str(Path(self.board.c.database).parent),
             )
-            flags = connections(self.settings, agent)
+            flags = connections(self.settings, agent) if agent != "antigravity" else []
             if agent == "claude":
                 args = [
                     cfg.get("exe", "claude"),
@@ -192,9 +227,14 @@ class Factory:
             elif agent == "codex":
                 args = [cfg.get("exe", "codex"), "app-server"]
                 args.extend(flags)
+            elif agent == "antigravity":
+                args = [cfg.get("exe", "agy"), "acp"]
+                env["TOSSUP_CODE_ONLY"] = "1"
             else:
                 raise Refused("Unverified client")
             with (Path(env["TOSSUP_HOME"]) / f"worker-{t['id']}.log").open("a") as log:
+                if t["id"] in self.cancelled:
+                    raise Refused("Stopped before launch")
                 p = subprocess.Popen(
                     args,
                     env=env,
@@ -208,8 +248,14 @@ class Factory:
                 )
                 self.running[t["id"]] = p
                 try:
+                    if t["id"] in self.cancelled:
+                        raise Refused("Stopped during launch")
                     if agent == "codex":
                         self.codex(p, t, cfg, prompt)
+                    elif agent == "antigravity":
+                        from .acp import converse
+
+                        converse(self, p, t, cfg, prompt, env)
                     else:
                         p.stdin.close()
                         self.claude(p, t)
@@ -219,12 +265,18 @@ class Factory:
                     self.running.pop(t["id"], None)
                     if p.poll() is None:
                         p.terminate()
+            for app in self.board.c.apps.values():
+                if hasattr(app, "recordings"):
+                    for video in app.recordings(tree, started):
+                        self.board.attach(t["id"], tree, video["video"], video["marks"])
             for request in self.board.c.status():
                 if request["session"] == run:
                     self.board.c.release(run)
         except Exception as exc:
             error = str(exc)
         self.board.end(run, error)
+        self.active.discard(t["id"])
+        self.cancelled.discard(t["id"])
 
     def update(self, t, **values):
         with self.board.c.transaction() as db:
@@ -251,6 +303,15 @@ class Factory:
                         100 * info["utilization"],
                         info.get("resetsAt", time.time() + 3600),
                     )
+            if e.get("type") == "assistant":
+                texts = [
+                    block["text"]
+                    for block in e["message"]["content"]
+                    if block.get("type") == "text"
+                ]
+                if texts:
+                    with self.board.c.transaction() as db:
+                        self.board.log(db, t["id"], "assistant", "\n".join(texts))
             if e.get("type") == "result":
                 if e.get("is_error"):
                     raise Refused(e.get("result", "Client error"))
@@ -356,6 +417,12 @@ class Factory:
                     send(id=i, error=dict(code=-32601, message="Unsupported request"))
                     continue
                 send(id=i, result=reply)
+            elif (
+                method == "item/completed"
+                and data.get("item", {}).get("type") == "agentMessage"
+            ):
+                with self.board.c.transaction() as db:
+                    self.board.log(db, t["id"], "assistant", data["item"]["text"])
             elif method == "thread/tokenUsage/updated":
                 u = data["tokenUsage"]["total"]
                 cached = u["cachedInputTokens"]

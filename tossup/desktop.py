@@ -1,14 +1,19 @@
 """Loopback board and Windows notification-area controls."""
 
-import secrets, threading, webbrowser, time
+import secrets
+import threading
+import time
+import webbrowser
 from pathlib import Path
+
 from starlette.applications import Starlette
-from starlette.responses import HTMLResponse, JSONResponse
-from starlette.routing import Route
 from starlette.concurrency import run_in_threadpool
-from .board import Board, COLUMNS
-from .workers import Factory
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.routing import Route
+
+from .board import COLUMNS, EVIDENCE, Board
 from .core import Refused
+from .workers import Factory
 
 
 def web(factory, key):
@@ -35,13 +40,34 @@ def web(factory, key):
             projects=b.projects.list(),
             queue=c.status(),
             servers=c.servers,
+            closable=[k for k, v in c.apps.items() if hasattr(v, "close")],
             paused=factory.paused,
             models=list(factory.settings.get("models", {})),
         )
 
     def action(op, **data):
-        if op == "Add":
+        if op in ("Open", "Preview"):
+            import json
+            import os
+
+            with c.transaction() as db:
+                row = db.execute(
+                    "SELECT body FROM history WHERE id=? AND author='attachment'",
+                    (data["id"],),
+                ).fetchone()
+            if not row:
+                raise Refused("Unavailable attachment")
+            folder = Path(c.database).parent / "attachments"
+            file = (folder / json.loads(row[0])["file"]).resolve(strict=True)
+            if file.parent != folder or file.suffix.lower() not in EVIDENCE:
+                raise Refused("Unsupported attachment")
+            if op == "Preview":
+                return FileResponse(file, headers={"Cache-Control": "no-store"})
+            os.startfile(file)
+        elif op == "Add":
             b.add(**data)
+        elif op == "Discard":
+            b.discard(data["task"])
         elif op == "Merge":
             b.merge(**data)
         elif op == "Answer":
@@ -51,23 +77,28 @@ def web(factory, key):
         elif op == "Release":
             c.release(data["session"])
         elif op == "Recover":
-            c.reconcile(data["session"])
+            b.recover(data["session"])
         elif op == "Reserve":
+            targets = data["targets"]
+            if not data.get("pid"):
+                for name, target in list(targets.items()):
+                    app = c.apps.get(name)
+                    if hasattr(app, "requirements") and target is not None:
+                        for other in app.requirements(
+                            Path(data["root"]).resolve(), target
+                        ):
+                            targets.setdefault(other, None)
             return c.acquire(
-                "operator", data["root"], data["targets"], adopt_pid=data.get("pid")
+                "operator", data["root"], targets, adopt_pid=data.get("pid")
             )
+        elif op == "Close":
+            c.release("operator", close=data["name"])
         elif op == "Archive":
             b.projects.archive(**data)
         elif op == "Register":
             b.projects.register(**data)
         elif op == "Stop":
-            task = data["task"]
-            if task in factory.running:
-                factory.running[task].terminate()
-            else:
-                with c.transaction() as db:
-                    r = b.get(db, task, ["Working"])
-                b.end(r["run"], "Operator reconciled interrupted worker")
+            factory.stop(data["task"])
         else:
             b.change(action=op, **data)
 
@@ -83,6 +114,8 @@ def web(factory, key):
         try:
             if request.method == "POST":
                 response = await run_in_threadpool(action, **await request.json())
+                if isinstance(response, FileResponse):
+                    return response
                 return JSONResponse(response)
             return JSONResponse(await run_in_threadpool(state))
         except Exception as exc:
@@ -94,7 +127,8 @@ def web(factory, key):
 
 
 def desktop(home, c, settings):
-    import pystray, uvicorn
+    import pystray
+    import uvicorn
     from PIL import Image, ImageDraw
 
     port = settings.get("port", 18767)
@@ -114,7 +148,7 @@ def desktop(home, c, settings):
         webbrowser.open(f"http://127.0.0.1:{port}/#{key}")
 
     def quit_app(icon):
-        if factory.running:
+        if factory.active:
             factory.paused = True
             icon.notify("Finish or stop running workers before quitting")
             return
