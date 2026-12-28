@@ -1,7 +1,9 @@
-/* Manrope, copyright The Manrope Project Authors, and Inter, copyright The Inter Project Authors.
-   Both are licensed under the SIL Open Font License 1.1, https://openfontlicense.org */
+/* Manrope, copyright The Manrope Project Authors, Inter, copyright The Inter Project Authors, and Accent Mono,
+   copyright 2026 Bao Nguyen/RandomMaerks, are licensed under the SIL Open Font License 1.1, https://openfontlicense.org
+   The script includes OverType, copyright David Miranda, with markdown-actions and Floating UI, under the MIT License. */
 @font-face { font-family: Manrope; font-weight: 200 800; src: url(./fonts/manrope.woff2); }
 @font-face { font-family: Inter; font-weight: 100 900; src: url(./fonts/inter.woff2); }
+@font-face { font-family: "Accent Mono"; font-weight: 100 900; src: url(./fonts/accent-mono.woff2); }
 
 /* The header and running work carry the project's color. Everything else is neutral, so blue always
    means a link or a selection, and red always means something destructive or wrong. */
@@ -16,6 +18,7 @@
   --head: 66px; --gone: 0px; --drawer-width: 400px; --edge-width: 72px; --gap: 9px;
   /* The header and task pages start where card titles do, at every width. */
   --margin: 27px;
+  --mono: "Accent Mono", "Cascadia Mono", Consolas, monospace;
   --slide: .3s cubic-bezier(.215, .61, .355, 1);
   background: var(--page);
   color: var(--ink);
@@ -59,7 +62,7 @@ p { white-space: pre-wrap; }
 i { font: 400 .9em Inter, "Segoe UI", sans-serif; margin-left: 9px; }
 i:empty { display: none; }
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; }
-input, textarea { font: inherit; color: var(--ink); }
+input { font: inherit; color: var(--ink); }
 button {
   height: 42px;
   padding: 0 20px;
@@ -322,6 +325,20 @@ main { container-type: inline-size; display: flex; flex-direction: column; min-h
 /* Exact words stand apart from the board's own by a faint ground. */
 blockquote { margin: 0; padding: 10px 14px; border-radius: 8px; background: color-mix(in srgb, var(--ink) 6%, var(--card)); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .mine blockquote { background: color-mix(in srgb, var(--ink) 13%, var(--card)); }
+/* What OverType's parser makes of Markdown. Every line is a block, so the writer's line breaks stay. */
+.markdown :is(.syntax-marker, .code-fence) { display: none; }
+/* The page hides its own h1 on phones. */
+.markdown :is(h1, h2, h3, h4, h5, h6) { display: block; margin: 0; font: var(--heading) 1.08em/1.5 Manrope, "Segoe UI", sans-serif; color: inherit; text-align: left; white-space: inherit; overflow: visible; user-select: text; }
+.markdown :is(h1, h2) { font-size: 1.2em; }
+.markdown :is(ul, ol) { margin: 0; padding-left: 1.6em; }
+.markdown a[href] { color: var(--link); text-underline-offset: 3px; }
+.markdown code { padding: .1em .3em; border-radius: 3px; background: color-mix(in srgb, var(--ink) 9%, transparent); font: .92em var(--mono); }
+.markdown pre { margin: 4px 0; padding: 8px 12px; border-radius: 4px; background: color-mix(in srgb, var(--ink) 9%, transparent); white-space: pre-wrap; }
+.markdown pre code { padding: 0; background: none; line-height: 1.55; }
+.markdown .blockquote { display: block; padding-left: 12px; border-left: 3px solid var(--edge); }
+.markdown .hr-marker { display: block; height: 1px; margin: 12px 0; background: var(--edge); overflow: hidden; }
+.markdown .task-list { list-style: none; }
+.markdown input { display: inline-block; width: auto; margin: 0 4px 0 0; vertical-align: -1px; }
 .columns > div > * + :is(section, label) { margin-top: 24px; }
 .columns h3, .body > section > h3 { color: var(--ink); }
 .columns.single { grid-template-columns: minmax(0, 86ch); }
@@ -347,7 +364,7 @@ blockquote { margin: 0; padding: 10px 14px; border-radius: 8px; background: colo
   padding: 16px 18px;
   border: 1px solid var(--edge);
   border-radius: 3px;
-  font: 15px/24px "Cascadia Mono", Consolas, monospace;
+  font: 15px/24px var(--mono);
 }
 
 .recordings {
@@ -395,7 +412,7 @@ video {
 
 label { display: block; font-weight: 500; color: var(--mute); }
 .body > label + label, .body > section + label { margin-top: 18px; }
-input, textarea {
+input {
   display: block;
   width: 100%;
   margin-top: 6px;
@@ -408,12 +425,34 @@ input, textarea {
   line-height: 25px;
 }
 ::placeholder { color: var(--mute); opacity: 1; }
-input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1px; }
+input:focus, .editor:focus-within { outline: 2px solid var(--link); outline-offset: -1px; }
+/* OverType fills this with a textarea over a styled copy of its text. Both must keep the same metrics, so the size
+   is set through its variables. Its colors are the board's. */
+.editor {
+  --blue: var(--link);  /* OverType has a --link of its own. */
+  --instance-font-family: var(--mono);
+  --instance-font-size: 15px;
+  --instance-line-height: 25px;
+  isolation: isolate;
+  height: 130px;
+  margin-top: 6px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  overflow: hidden;
+  resize: vertical;
+}
+.editor .overtype-container {
+  --bg-secondary: var(--card); --text: var(--ink); --cursor: var(--ink); --selection: color-mix(in srgb, var(--blue) 30%, transparent);
+  --h1: var(--ink); --h2: var(--ink); --h3: var(--ink); --strong: var(--ink); --em: var(--ink); --del: var(--mute);
+  --link: var(--blue); --code: var(--ink); --code-bg: color-mix(in srgb, var(--ink) 8%, var(--card)); --blockquote: var(--body);
+  --hr: var(--mute); --syntax-marker: var(--mute); --syntax: var(--mute); --list-marker: var(--mute);
+}
+/* It would open a link to "#words" too, which replaces the board's key. */
+.editor .overtype-link-tooltip { display: none !important; }
 .next-step { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 20px; }
 .next-step .error { flex-basis: 100%; margin: 0; text-align: center; }
 #title { padding: 10px 16px; font: var(--heading) 21px/28px Manrope, "Segoe UI", sans-serif; }
-#description { height: max(200px, calc(100dvh - 520px)); font-size: 16.5px; line-height: 27px; resize: vertical; }
-#reply, #denial { height: 130px; resize: vertical; }
+.editor:has(#description) { height: max(200px, calc(100dvh - 520px)); }
 
 /* A conversation: the operator's words on the right, the agent's on the left, and what happened between them. */
 /* Reversed, it starts at the end and stays there. A short history still starts at the top. */
@@ -427,9 +466,9 @@ input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1
 .history > div { display: grid; justify-items: start; gap: 14px; margin-bottom: auto; }
 .history:focus-visible { outline-offset: -2px; }
 .history .quote { max-width: 88%; }
-.history .quote h3 { margin-bottom: 4px; font: 400 14px/20px Inter, "Segoe UI", sans-serif; color: var(--mute); }
+.history .quote > h3 { margin-bottom: 4px; font: 400 14px/20px Inter, "Segoe UI", sans-serif; color: var(--mute); }
 .history .mine { justify-self: end; }
-.history .mine h3 { text-align: right; }
+.history .mine > h3 { text-align: right; }
 .event, .day { color: var(--mute); }
 .event { justify-self: center; text-align: center; font-size: 14.5px; }
 .event + .event, .history .file + .file { margin-top: -8px; }
@@ -484,7 +523,7 @@ input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1
 .decision .files { max-height: 30dvh; overflow-y: auto; font-size: 14px; line-height: 21px; }
 .decision .buttons { gap: 12px; }
 .decision:has(textarea) .buttons { align-self: end; }
-#reason { height: 80px; margin-top: 6px; padding: 9px 14px; font-size: 14px; line-height: 21px; resize: none; }
+.editor:has(#reason) { --instance-font-size: 14px; --instance-line-height: 21px; height: 80px; resize: none; }
 
 /* Digits line up from card to card. After the rules above, whose font shorthand would reset it. */
 .number, .task-number, .elapsed, .since, i, time, .mark span:first-child { font-variant-numeric: tabular-nums; }
@@ -540,5 +579,6 @@ input:focus, textarea:focus { outline: 2px solid var(--link); outline-offset: -1
   .bar > .error { flex-basis: 100%; order: -1; }
   .bar > .error + .buttons { margin-left: auto; }
   .decision > :first-child { flex-basis: 100%; }
-  input, textarea, #reason { font-size: 16px; }
+  input { font-size: 16px; }
+  .editor, .editor:has(#reason) { --instance-font-size: 16px; --instance-line-height: 25px; }
 }

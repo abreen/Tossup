@@ -1138,3 +1138,165 @@ def test_queue_shows_when_the_factory_is_paused(tossup):
     tossup.factory.paused = False
     tossup.refresh()
     assert not page.locator("#paused").is_visible()
+
+
+def fields(tossup):
+    """Open each field that takes Markdown, in turn."""
+    asks, stuck, review = (tossup.add(stage, stage)[0] for stage in ("Working", "Stuck", "Review"))
+    tossup.sql("INSERT INTO permissions(task,request) VALUES(?,?)", asks, '{"tool":"Bash","input":{"command":"make"}}')
+    page = tossup.open()
+    page.get_by_role("button", name="New task").click()
+    yield "#description"
+    page.keyboard.press("Escape")
+    for title, name in (("Working", "#denial"), ("Stuck", "#reply"), ("Review", "#reason")):
+        page.locator("#waiting .card", has_text=title if title != "Working" else "Permission").click()
+        if name == "#reason":
+            page.get_by_role("button", name="Send back…").click()
+        yield name
+        page.keyboard.press("Escape")
+        if name == "#reason":
+            page.keyboard.press("Escape")
+
+
+LAYERS = """input => {
+    const copy = input.parentElement.querySelector(".overtype-preview");
+    const all = [input, copy].map(item => {
+        const style = getComputedStyle(item), box = item.getBoundingClientRect();
+        return [box.x, box.y, box.width, box.height, item.clientWidth, item.scrollHeight, item.scrollTop, style.font, style.padding].join();
+    });
+    return all[0] === all[1] ? "" : all.join(" / ");
+}"""
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_every_field_styles_its_markdown_in_place(tossup, width):
+    text = "# Heading\n\n**bold** and _slanted_ and `code`, " + "long enough to wrap at any width, " * 12 + "\n- one\n- two\n\n```\nx = 1\n\ny\n```\n" + "end\n" * 20
+    seen = []
+    for name in fields(tossup):
+        page = tossup.page
+        page.set_viewport_size({"width": width, "height": 900})
+        field = page.locator(name)
+        field.fill(text)
+        copy = page.locator(f".editor:has({name}) .overtype-preview")
+        assert copy.locator("h1").inner_text() == "# Heading" and copy.locator("strong").inner_text() == "**bold**"
+        assert "Accent Mono" in field.evaluate("input => getComputedStyle(input).fontFamily")
+        assert page.evaluate("document.fonts.ready.then(() => document.fonts.check('15px \"Accent Mono\"'))")
+        # The caret is drawn by one and the text by the other.
+        assert field.evaluate(LAYERS) == ""
+        field.evaluate("input => { input.scrollTop = 200; }")
+        page.wait_for_timeout(100)
+        assert field.evaluate("input => input.scrollTop") > 100 and field.evaluate(LAYERS) == ""
+        field.fill("")
+        page.set_viewport_size({"width": 1440, "height": 900})
+        seen.append(name)
+    assert seen == ["#description", "#denial", "#reply", "#reason"]
+
+
+def test_drafts_and_the_caret_survive_redraws(tossup):
+    task, = tossup.add("Backlog", "One")
+    page = tossup.open()
+    page.locator("#cards .card").click()
+    page.locator("#description").click()
+    page.keyboard.type("- **one**")
+    page.keyboard.press("Enter")
+    page.keyboard.type("two")
+    assert page.locator("#description").input_value() == "- **one**\n- two"
+    page.keyboard.press("ArrowLeft")
+    tossup.sql("UPDATE tasks SET title='Renamed' WHERE id=?", task)
+    page.wait_for_function("document.querySelector('#title').value === 'Renamed'")
+    page.keyboard.type("!")
+    assert page.locator("#description").input_value() == "- **one**\n- tw!o"
+    page.reload()
+    page.locator(".overtype-preview strong", has_text="**one**").wait_for()
+    assert page.locator("#description").input_value() == "- **one**\n- tw!o"
+    page.locator("#description").focus()
+    page.keyboard.press("Escape")
+    page.locator("#task").wait_for(state="hidden")
+
+
+def test_an_open_question_keeps_its_editor_through_a_refresh(tossup):
+    task, = tossup.add("Review", "One")
+    page = tossup.open()
+    page.locator("#waiting .card").click()
+    page.get_by_role("button", name="Send back…").click()
+    page.keyboard.type("**Again")
+    tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'worker','Note Fresh')", task, time.time())
+    page.locator("#log blockquote", has_text="Fresh").wait_for()
+    page.keyboard.type("**")
+    assert page.locator(".decision .overtype-preview strong").inner_text() == "**Again**"
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_saved_markdown_is_formatted(tossup, width):
+    task, = tossup.add("Stuck", "One")
+    brief = "# Goal\nFirst\nSecond\n\n- **one**\n  - two\n- [x] done\n\n```\na = 1\n\nb\n```\nSee `x.py` and [the site](https://example.com/a)."
+    tossup.sql("UPDATE tasks SET brief=? WHERE id=?", brief, task)
+    page = tossup.open(width=width)
+    page.locator("#waiting .card").click()
+    words = page.locator(".columns .quote", has_text="Description").locator("blockquote")
+    words.wait_for()
+    text = words.inner_text().replace("\xa0", "")
+    assert "**" not in text and "`" not in text and "#" not in text and "Goal\nFirst\nSecond" in text
+    one, two, _ = words.locator("li").evaluate_all("all => all.map(item => item.getBoundingClientRect().left)")
+    assert two > one + 10
+    assert words.locator("li").count() == 3 and words.locator("strong").inner_text() == "one"
+    assert words.locator("pre").inner_text() == "a = 1\n\nb"
+    assert words.locator("input").is_disabled() and words.locator("input").is_checked()
+    link = words.locator("a")
+    assert [link.get_attribute(name) for name in ("href", "target", "rel")] == ["https://example.com/a", "_blank", "noopener noreferrer"]
+
+
+def test_an_agents_text_cannot_act(tossup):
+    """The page holds the key that answers permission requests."""
+    task, = tossup.add("Stuck", "One")
+    hostile = ('<img src=x onerror="window.hit=1"><script>window.hit=1</script>\n[a](javascript:window.hit=1) [b](#stolen) [c](/api) '
+               '[d](https://e.x/"onmouseover="window.hit=1)\n```"><img src=x onerror=window.hit=1>\n<img src=x onerror=window.hit=1>\n```\n`<svg onload=window.hit=1>`')
+    tossup.sql("UPDATE tasks SET brief=? WHERE id=?", hostile, task)
+    tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'worker',?)", task, time.time(), "Note " + hostile)
+    page = tossup.open()
+    page.locator("#waiting .card").click()
+    page.locator("#log blockquote").first.wait_for()
+    assert page.locator("blockquote :is(img, script, svg)").count() == 0
+    allowed = {"class", "href", "target", "rel"}
+    assert set(page.locator("blockquote *").evaluate_all("all => all.flatMap(node => node.getAttributeNames())")) <= allowed
+    assert all(link.startswith("https://e.x/") for link in page.locator("blockquote a[href]").evaluate_all("all => all.map(a => a.getAttribute('href'))"))
+    page.locator("blockquote a", has_text="b").first.click()
+    page.locator("#reply").fill(hostile)
+    page.locator("#reply").press("ArrowLeft")
+    page.wait_for_timeout(300)
+    assert not page.locator(".overtype-link-tooltip").is_visible()
+    assert page.evaluate("[window.hit ?? null, localStorage.getItem('tossup-board-token'), location.hash]") == [None, "key", ""]
+
+
+def test_a_permission_request_is_shown_exactly(tossup):
+    task, = tossup.add("Working", "One")
+    command = "rm **/_old_/*.py `x` # not a heading"
+    request = json.dumps({"tool": "Bash", "input": {"command": command, "description": "Remove **old** files"}})
+    tossup.sql("INSERT INTO permissions(task,request) VALUES(?,?)", task, request)
+    tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'operator',?)", task, time.time(), "allow " + request)
+    page = tossup.open()
+    page.locator("#waiting .card").click()
+    page.locator(".code").wait_for()
+    assert page.locator(".code").inner_text() == command and page.locator(".request").inner_text() == "Remove **old** files"
+    assert page.locator("#log blockquote").inner_text() == "Remove **old** files\nBash\n" + command
+
+
+def test_closed_editors_stop_listening(tossup):
+    tossup.add("Backlog", "One")
+    page = tossup.page
+    page.add_init_script("""
+        window.listening = 0;
+        for (const [name, step] of [["addEventListener", 1], ["removeEventListener", -1]]) {
+            const real = document[name];
+            document[name] = function (type, ...rest) {
+                if (type === "visibilitychange") window.listening += step;
+                return real.call(this, type, ...rest);
+            };
+        }""")
+    tossup.open()
+    for _ in range(3):
+        page.locator("#cards .card").click()
+        page.locator("#description").wait_for()
+        assert page.evaluate("listening") == 1
+        page.keyboard.press("Escape")
+        assert page.evaluate("listening") == 0

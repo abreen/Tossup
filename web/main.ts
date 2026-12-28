@@ -3,6 +3,7 @@ import { type Attachment, type Board, type Entry, type Permission, type Section,
 import { carousel } from "./carousel";
 import { button, byId, el } from "./dom";
 import { CardDrag, type Drop } from "./drag";
+import { editor, formatted, releaseEditors } from "./markdown";
 import { type Clip, recordings, releaseRecordings } from "./recordings";
 
 const list = byId("list"), cards = byId("cards"), newSection = byId<HTMLFormElement>("new-section"), panel = byId("task"), nav = byId("tabs"), needs = byId("needs");
@@ -505,6 +506,7 @@ function clearTask() {
   decision = null;
   viewedSignature = "";
   panel.replaceChildren();
+  releaseEditors();
   releaseRecordings();
 }
 
@@ -594,6 +596,7 @@ function draw(content: Node[], actions: HTMLElement, entries: Entry[] = []) {
   const old = document.getElementById("log"), back = old?.scrollTop ?? 0, height = old?.scrollHeight ?? 0;
   const scrolled = [".page", ".body"].map(part => panel.querySelector(part)?.scrollTop ?? 0);
   panel.replaceChildren(page, ...(actions.childElementCount ? [actions] : []), ...(decision ? [decision] : []));
+  releaseEditors();
   const log = document.getElementById("log");
   if (log && back < -2) log.scrollTop = back - (log.scrollHeight - height);
   const name = body.querySelector(".top");
@@ -645,12 +648,13 @@ function ask(question: string, action: string, accept: (value: string) => void,
   yes.id = "yes";
   let words: HTMLTextAreaElement | undefined;
   if (input) {
-    words = textArea("reason", input);
+    const { box, input: field } = textArea("reason", input);
+    words = field;
     words.setAttribute("aria-label", question);
     const check = () => yes.disabled = !words!.value.trim();
     words.addEventListener("input", check);
     check();
-    about.append(words);
+    about.append(box);
   }
   const buttons = el("div", "", "buttons");
   buttons.append(no, yes);
@@ -706,10 +710,10 @@ function cancelDecision() {
 }
 
 function textArea(id: string, key: string, stored = "") {
-  const input = el("textarea");
-  input.id = id;
+  const { box, input, redraw } = editor(id);
   keepDraft(input, key, stored);
-  return input;
+  redraw();
+  return { box, input };
 }
 
 function keepDraft(input: HTMLInputElement | HTMLTextAreaElement, key: string, stored: string) {
@@ -734,7 +738,7 @@ function drawEditor(task: Task | null, entries: Entry[]) {
   title.maxLength = 200;
   title.autocomplete = "off";
   keepDraft(title, keys[0], task?.title ?? "");
-  const brief = textArea("description", keys[1], task?.brief);
+  const { box, input: brief } = textArea("description", keys[1], task?.brief);
   brief.maxLength = 20000;
 
   function send(op: string) {
@@ -775,7 +779,7 @@ function drawEditor(task: Task | null, entries: Entry[]) {
   }
   if (task) buttons.push(...(queued ? [move, save] : [save]));
 
-  const content: Node[] = [field("Title", title), field("Description", brief)];
+  const content: Node[] = [field("Title", title), field("Description", box)];
   if (!queued) {
     // The next thing to press after writing the description.
     move.id = "next-step";
@@ -807,10 +811,12 @@ function section(heading: string, text: string) {
   return box;
 }
 
-/** Someone's exact words, in a bubble. In a task's history the operator's are on the right. */
-function quote(heading: string, text: string, mine = false) {
+/** Someone's words, in a bubble. In a task's history the operator's are on the right. */
+function quote(heading: string, text: string | Node, mine = false) {
   const box = el("section", "", mine ? "quote mine" : "quote");
-  box.append(el("h3", heading), el("blockquote", text));
+  const words = el("blockquote");
+  words.append(typeof text === "string" ? formatted(text) : text);
+  box.append(el("h3", heading), words);
   return box;
 }
 
@@ -839,7 +845,8 @@ function historySection(entries: Entry[]) {
       talk.append(fileLink(entry.id, JSON.parse(entry.body).name));
     } else if (entry.permission) {
       const info = explain(entry.permission);
-      talk.append(quote("Permission request", [info.summary, info.details].filter(Boolean).join("\n")));
+      // Exactly as asked, because that is what was answered.
+      talk.append(quote("Permission request", new Text([info.summary, info.details].filter(Boolean).join("\n"))));
       if (info.explanation) talk.append(quote("Agent explanation", info.explanation));
       talk.append(el("p", "You " + message.toLowerCase() + " this", "event"));
       if (info.denial) talk.append(quote("Your reason", info.denial, true));
@@ -886,12 +893,12 @@ function drawTask(task: Task, entries: Entry[]) {
     content.push(...permissionView(task, permission, actions, act));
   } else if (stage === "Needs you" || stage === "Stuck") {
     const question = stage === "Needs you", key = id + ":reply";
-    const words = textArea("reply", key);
+    const { box, input: words } = textArea("reply", key);
     const send = button(question ? "Reply" : "Send back", "primary", () => resume(key)(words.value.trim()));
     const check = () => send.disabled = !words.value.trim();
     words.addEventListener("input", check);
     check();
-    main.push(quote(question ? "Question" : "Stuck", report(task)), field(question ? "Your answer" : "Instructions", words));
+    main.push(quote(question ? "Question" : "Stuck", report(task)), field(question ? "Your answer" : "Instructions", box));
     actions.push(send);
   } else if (stage === "Working" || stage === "Merging") {
     const time = el("p", workingState(task), "since");
@@ -938,8 +945,8 @@ function permissionView(task: Task, permission: Permission, actions: HTMLElement
     actions.push(button("Deny for good…", "", () => ask("Deny for good", "Deny for good",
       value => answer("deny", value), { danger: true, input: key })));
   } else {
-    const why = textArea("denial", key);
-    left.push(field("Reason for denial", why));
+    const { box, input: why } = textArea("denial", key);
+    left.push(field("Reason for denial", box));
     const deny = button("Deny", "", () => answer("deny", why.value.trim()));
     const check = () => deny.disabled = !why.value.trim();
     why.addEventListener("input", check);
