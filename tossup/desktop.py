@@ -26,15 +26,10 @@ def web(factory, key):
                 dict(r)
                 for r in db.execute("SELECT * FROM permissions WHERE decision IS NULL")
             ]
-            history = [
-                dict(r)
-                for r in db.execute("SELECT * FROM history ORDER BY id DESC LIMIT 500")
-            ]
-            usage = [dict(r) for r in db.execute("SELECT * FROM usage")]
+            usage = b.limits(db, factory.settings)
         return dict(
             columns=COLUMNS,
             tasks=b.tasks(),
-            history=history,
             permissions=permissions,
             usage=usage,
             projects=b.projects.list(),
@@ -46,6 +41,15 @@ def web(factory, key):
         )
 
     def action(op, **data):
+        if op == "History":
+            with c.transaction() as db:
+                return [
+                    dict(row)
+                    for row in db.execute(
+                        "SELECT * FROM history WHERE task=? ORDER BY id DESC",
+                        (data["task"],),
+                    )
+                ]
         if op in ("Open", "Preview"):
             import json
             import os

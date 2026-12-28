@@ -38,6 +38,7 @@ class Board:
         self.projects = Projects(c)
         with c.transaction() as db:
             db.executescript("""
+BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS tasks(
  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, title TEXT, brief TEXT, model TEXT,
  stage TEXT DEFAULT 'Backlog', place REAL DEFAULT 0, tree TEXT DEFAULT '', branch TEXT DEFAULT '',
@@ -45,8 +46,33 @@ CREATE TABLE IF NOT EXISTS tasks(
  tokens INTEGER DEFAULT 0,cost REAL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,task INTEGER,at REAL,author TEXT,body TEXT);
 CREATE TABLE IF NOT EXISTS permissions(id INTEGER PRIMARY KEY,run TEXT,task INTEGER,request TEXT,decision TEXT,reason TEXT);
-CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,percent REAL,reset REAL);
+CREATE TABLE IF NOT EXISTS usage_windows(
+ provider TEXT, name TEXT, percent REAL, reset REAL, refused INTEGER, PRIMARY KEY(provider,name));
 """)
+            # Preserve outstanding limits from the original single-window schema.
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage'"
+            ).fetchone():
+                db.execute(
+                    "INSERT INTO usage_windows SELECT provider,'previous',percent,reset,0 FROM usage"
+                )
+                db.execute("DROP TABLE usage")
+
+    def limits(self, db, settings):
+        threshold = settings.get("usage", 90)
+        return [
+            dict(
+                row,
+                blocked=bool(
+                    row["refused"]
+                    or (row["percent"] is not None and row["percent"] >= threshold)
+                ),
+            )
+            for row in db.execute(
+                "SELECT * FROM usage_windows WHERE reset>? ORDER BY provider,name",
+                (time.time(),),
+            )
+        ]
 
     def log(self, db, task, author, body):
         db.execute(
@@ -122,6 +148,7 @@ CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,percent REAL,reset RE
                 0
             ] >= settings.get("running", 0):
                 return
+            blocked = {w["provider"] for w in self.limits(db, settings) if w["blocked"]}
             for r in db.execute(
                 "SELECT t.*,p.root,p.branch AS base FROM tasks t JOIN projects p ON p.name=t.project WHERE stage='Ready' AND NOT archived ORDER BY place,id"
             ):
@@ -129,10 +156,7 @@ CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,percent REAL,reset RE
                 cfg = models.get(model)
                 if not cfg or not cfg.get("enabled"):
                     continue
-                if db.execute(
-                    "SELECT 1 FROM usage WHERE provider=? AND percent>=? AND reset>?",
-                    (cfg["agent"], settings.get("usage", 90), time.time()),
-                ).fetchone():
+                if cfg["agent"] in blocked:
                     continue
                 if not r["tree"] and db.execute(
                     "SELECT count(*) FROM tasks WHERE project=? AND (tree!='' OR run!='') AND stage!='Done'",

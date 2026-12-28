@@ -201,7 +201,13 @@
       );
       if (items.includes(val)) el.value = val;
     }
-    function openTask(t) {
+    async function openTask(t) {
+      let history;
+      try {
+        history = await api({ op: "History", task: t.id });
+      } catch (e) {
+        return alert(e);
+      }
       let d = $("card");
       d.replaceChildren();
       btn(d, "Close", () => d.close());
@@ -262,7 +268,7 @@
           if (text !== null)
             send(op, op === "Merge" ? { task } : { task, text });
         });
-      for (let h of data.history.filter((x) => x.task === task)) {
+      for (let h of history) {
         node(
           d,
           "small",
@@ -318,7 +324,19 @@
         ? "Resume factory"
         : "Pause factory";
       $("usage").textContent = data.usage
-        .map((x) => x.provider + " " + x.percent + "%")
+        .map((x) =>
+          [
+            x.provider,
+            x.name,
+            x.refused ? "refused" : x.percent + "%",
+            x.blocked ? "waiting" : "",
+            x.reset
+              ? "resets " + new Date(x.reset * 1000).toLocaleString()
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" "),
+        )
         .join(" · ");
       for (let id of ["projects", "resources", "alerts", "lanes"])
         $(id).replaceChildren();

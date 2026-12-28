@@ -12,10 +12,13 @@ def test_flow(project):
     assert not b.take(settings)
     b.change(i, "Ready")
     with p.c.transaction() as db:
-        db.execute("INSERT INTO usage VALUES('local',95,?)", (time.time() + 60,))
+        db.execute(
+            "INSERT INTO usage_windows VALUES('local','daily',95,?,0)",
+            (time.time() + 60,),
+        )
     assert not b.take(settings)
     with p.c.transaction() as db:
-        db.execute("DELETE FROM usage")
+        db.execute("DELETE FROM usage_windows")
     task = b.take(settings)
     tree = b.prepare(task)
     assert b.ask(task["run"], {"example": 1}, 0)[0] == "deny"

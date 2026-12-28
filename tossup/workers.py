@@ -283,11 +283,47 @@ class Factory:
             for k, v in values.items():
                 db.execute(f"UPDATE tasks SET {k}=? WHERE run=?", (v, t["run"]))
 
-    def usage(self, agent, percent, reset):
+    def usage(self, agent, windows):
         with self.board.c.transaction() as db:
-            db.execute(
-                "INSERT OR REPLACE INTO usage VALUES(?,?,?)", (agent, percent, reset)
+            for name, (percent, reset, refused) in windows.items():
+                if not isinstance(reset, (float, int)):
+                    continue
+                if not isinstance(percent, (int, float)):
+                    percent = None
+                if not refused and percent is None:
+                    continue
+                db.execute(
+                    "INSERT OR REPLACE INTO usage_windows VALUES(?,?,?,?,?)",
+                    (agent, name, percent, reset, int(refused)),
+                )
+
+    def claude_limits(self, info):
+        windows = info.get("unifiedWindows") or {
+            info.get("rateLimitType") or "current": info
+        }
+        limits = {}
+        for name, w in windows.items():
+            if not isinstance(w, dict):
+                continue
+            used = w.get("utilization")
+            limits[name] = (
+                round(100 * used, 6) if isinstance(used, (int, float)) else None,
+                w.get("resetsAt"),
+                not (w.get("status") or "allowed").startswith("allowed"),
             )
+        self.usage("claude", limits)
+
+    def codex_limits(self, info):
+        limits = {}
+        for name in ("primary", "secondary"):
+            w = info.get(name)
+            if isinstance(w, dict):
+                limits[name] = (
+                    w.get("usedPercent"),
+                    w.get("resetsAt"),
+                    bool(info.get("rateLimitReachedType")),
+                )
+        self.usage("codex", limits)
 
     def claude(self, p, t):
         complete = False
@@ -296,13 +332,7 @@ class Factory:
             if e.get("session_id"):
                 self.update(t, conversation=e["session_id"])
             if e.get("type") == "rate_limit_event":
-                info = e["rate_limit_info"]
-                if "utilization" in info:
-                    self.usage(
-                        "claude",
-                        100 * info["utilization"],
-                        info.get("resetsAt", time.time() + 3600),
-                    )
+                self.claude_limits(e.get("rate_limit_info") or {})
             if e.get("type") == "assistant":
                 texts = [
                     block["text"]
@@ -433,13 +463,7 @@ class Factory:
                 ) / 1e6
                 self.update(t, tokens=u["totalTokens"], cost=cost)
             elif method == "account/rateLimits/updated":
-                windows = [data["rateLimits"].get(k) for k in ("primary", "secondary")]
-                for w in sorted(filter(None, windows), key=lambda w: w["usedPercent"]):
-                    self.usage(
-                        "codex",
-                        w["usedPercent"],
-                        w.get("resetsAt") or time.time() + 3600,
-                    )
+                self.codex_limits(data.get("rateLimits") or {})
             elif method == "turn/completed":
                 if data["turn"]["status"] != "completed":
                     raise Refused(str(data["turn"]))

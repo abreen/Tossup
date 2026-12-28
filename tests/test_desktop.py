@@ -15,3 +15,12 @@ def test_board(project):
         assert client.get("/api").json()["tasks"][0]["title"] == "Task"
         assert client.post("/api", json=dict(op="Ready", task=1)).is_success
         assert client.get("/api").json()["tasks"][0]["stage"] == "Ready"
+        with p.c.transaction() as db:
+            b.log(db, 1, "operator", "original")
+            for i in range(501):
+                b.log(db, 2, "operator", str(i))
+            b.log(db, 1, "operator", "new")
+        assert "history" not in client.get("/api").json()
+        history = client.post("/api", json=dict(op="History", task=1)).json()
+        assert [h["body"] for h in history[:2]] == ["new", "original"]
+        assert all(h["task"] == 1 for h in history)
