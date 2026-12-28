@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import re
 import subprocess
 import sys
 import uuid
@@ -37,6 +38,25 @@ def test_hook(tmp_path):
         c.release("one")
     hook(c, dict(e, hook_event_name="PostToolUse"), "one")
     c.release("one")
+
+
+@pytest.mark.parametrize("name", ["My Server", "dot.ted", "plugin:a:b", "plain-name_1"])
+def test_client_spelling_of_server_names(tmp_path, name):
+    """Claude names tools with only letters, digits, underscores and hyphens."""
+    c = Coordinator(tmp_path / "db", {name: "device"})
+    tool = "mcp__" + re.sub("[ .:]", "_", name) + "__edit"
+    groups = hooks("claude", dict(servers=c.servers), "home")
+    assert all(re.search(groups[e][0]["matcher"], tool) for e in groups if "Tool" in e)
+    e = dict(tool_name=tool, session_id="s", tool_use_id="1", cwd=str(tmp_path))
+    with pytest.raises(Refused):
+        hook(c, dict(e, hook_event_name="PreToolUse"))
+    c.acquire("s", tmp_path, {"device": ""})
+    hook(c, dict(e, hook_event_name="PreToolUse"))
+    assert c.status()[0]["active"] == 1
+    hook(c, dict(e, hook_event_name="PostToolUse"))
+    c.release("s")
+    call = dict(toolCall=dict(name=tool))
+    assert antigravity(dict(servers=c.servers), call)["decision"] == "deny"
 
 
 def test_session_without_wrapper(project):

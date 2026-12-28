@@ -11,7 +11,7 @@ from pathlib import Path
 
 import psutil
 
-from .cli import SHELLS
+from .cli import SHELLS, tool_name
 from .core import Refused
 from .projects import COMMON, git
 
@@ -31,7 +31,8 @@ def hooks(client, settings, home):
     events = ["PreToolUse", "PostToolUse"]
     if client == "claude":
         events.append("PostToolUseFailure")
-    names = "|".join(map(re.escape, sorted({"tossup", *settings["servers"]})))
+    servers = map(tool_name, ["tossup", *settings["servers"]])
+    names = "|".join(map(re.escape, sorted(set(servers))))
     run = [dict(type="command", command=command, timeout=60)]
     result = {k: [dict(matcher=f"^mcp__({names})__", hooks=run)] for k in events}
     if settings.get("shell_deny"):
@@ -284,7 +285,7 @@ class Factory:
                     "--permission-prompt-tool",
                     "mcp__tossup__approve",
                     "--allowedTools",
-                    ",".join(f"mcp__{name}" for name in shared),
+                    ",".join(f"mcp__{tool_name(name)}" for name in shared),
                     "--disallowedTools",
                     "mcp__tossup__approve",
                 ]

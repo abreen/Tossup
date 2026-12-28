@@ -26,6 +26,11 @@ def checkout(folder):
     return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), folder)
 
 
+def tool_name(server):
+    """Clients replace other characters when they name a server's tools."""
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", server)
+
+
 SHELLS = ("Bash", "PowerShell", "shell", "shell_command", "exec_command")
 
 
@@ -52,7 +57,8 @@ def antigravity(settings, event):
         if name.startswith("mcp__"):
             server = name.split("__")[1]
         reason = None
-        if server.casefold() in {s.casefold() for s in settings["servers"]}:
+        shared = {tool_name(s).casefold() for s in settings["servers"]}
+        if tool_name(server).casefold() in shared:
             reason = "Use a Claude or Codex session for this shared application"
         elif name == "run_command":
             command = args.get("CommandLine") or args.get("command")
@@ -95,7 +101,7 @@ def hook(c, event, key=None):
                 )
         return
     for server in sorted(c.servers, key=len, reverse=True):
-        if not name.startswith("mcp__" + server + "__"):
+        if not name.startswith("mcp__" + tool_name(server) + "__"):
             continue
         session = event["session_id"]
         if not session:
