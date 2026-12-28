@@ -31,21 +31,48 @@ def tool_name(server):
     return re.sub(r"[^a-zA-Z0-9_-]", "_", server)
 
 
-def antigravity(settings, event):
-    """Its hooks use their own format. It cannot hold a reservation, so shared servers stay closed."""
-    try:
-        call = event["toolCall"]
-        name, args = call["name"], call.get("args") or {}
-        server = args.get("ServerName") or args.get("serverName") or ""
-        if name.startswith("mcp__"):
-            server = name.split("__")[1]
-        reason = None
-        shared = {tool_name(s).casefold() for s in settings["servers"]}
-        if tool_name(server).casefold() in shared:
-            reason = "Use a Claude or Codex session for this shared application"
-    except Exception as error:
-        reason = f"Tossup could not check this call: {error}"
-    return dict(decision="deny", reason=reason) if reason else dict(decision="allow")
+def antigravity_server(servers, call):
+    """Antigravity names the server in the arguments, or in the name of a preloaded tool."""
+    name = call["name"].casefold()
+    asked = tool_name((call.get("args") or {}).get("ServerName") or "").casefold()
+    for server in sorted(["tossup", *servers], key=len, reverse=True):
+        spelled = tool_name(server).casefold()
+        if name.startswith(f"mcp_{spelled}_") or (
+            name == "call_mcp_tool" and asked == spelled
+        ):
+            return server
+
+
+def antigravity(servers, event):
+    """Its hook event as Claude would send it, or None when there is nothing to check."""
+    kind = event["hookEventName"]
+    session = event.get("rootConversationId") or event["conversationId"]
+    agent = event["conversationId"]
+    # It sends no turn ID, but counts from zero in each turn. Calls run one at a time, so any
+    # still open when a turn starts was interrupted, or rejected in a way that ended the turn.
+    sent = dict(
+        session_id=session,
+        agent_id="" if agent == session else agent,
+        turn_id="current",
+        caller=agent,
+    )
+    if kind == "PreInvocation":
+        return None if event["invocationNum"] else dict(sent, hook_event_name="NewTurn")
+    if kind == "Stop":
+        cancelled = event.get("terminationReason") == "USER_CANCELED"
+        return dict(sent, hook_event_name="NewTurn" if cancelled else "Stop")
+    server = antigravity_server(servers, event["toolCall"])
+    if not server:
+        return None
+    if not event.get("cwd"):
+        raise Refused("Open a folder in Antigravity first")
+    return dict(
+        sent,
+        hook_event_name=kind,
+        tool_name=f"mcp__{tool_name(server)}__",
+        tool_use_id=event["toolCall"]["id"],
+        cwd=event["cwd"],
+    )
 
 
 def hook(c, event, key=None):
@@ -55,6 +82,9 @@ def hook(c, event, key=None):
     # Claude and Codex name the turn differently. An interrupted call sends no event, so only
     # its own turn can prove that it returned. A later turn leaves it for the operator.
     turn = event.get("prompt_id") or event.get("turn_id") or ""
+    if event["hook_event_name"] == "NewTurn":
+        c.interrupted(key or event["session_id"], agent, "")
+        return
     if turn and event["hook_event_name"] in ("PreToolUse", "Stop", "SubagentStop"):
         c.interrupted(key or event["session_id"], agent, turn)
     if event["hook_event_name"] in ("Stop", "SubagentStop"):
@@ -72,7 +102,7 @@ def hook(c, event, key=None):
                 db.execute(
                     "INSERT OR REPLACE INTO identities VALUES(?,?,?)",
                     (
-                        event["tool_use_id"],
+                        event.get("caller") or event["tool_use_id"],
                         event["session_id"],
                         str(checkout(event["cwd"])),
                     ),
@@ -116,9 +146,14 @@ def hook(c, event, key=None):
 
 
 def identify(c, meta):
-    """Match a tool call to the session whose hook reported it. Both clients send its ID."""
+    """Match a tool call to the session whose hook reported it. Claude and Codex send the
+    call's ID. Antigravity sends the conversation, which runs one call at a time."""
     sent = (meta and meta.model_extra) or {}
-    call = sent.get("claudecode/toolUseId") or sent.get("callId")
+    call = (
+        sent.get("claudecode/toolUseId")
+        or sent.get("callId")
+        or sent.get("antigravity.google/conversation_id")
+    )
     with c.transaction() as db:
         row = db.execute(
             "DELETE FROM identities WHERE id=? RETURNING session,root", (call,)
@@ -167,14 +202,10 @@ def server(c, key=None, root=None):
     @api.tool()
     def acquire(targets: dict[str, str | None], wait: float = 0) -> str:
         """Map each resource to a checkout-relative target or an empty string. Null reserves a companion without opening it or authorizing calls. Retry queued requests with identical arguments."""
-        if os.environ.get("TOSSUP_CODE_ONLY"):
-            raise Refused("This client is limited to code tasks")
         return c.acquire(*who(), targets, wait)
 
     @api.tool()
     def wait(seconds: float = 10) -> str:
-        if os.environ.get("TOSSUP_CODE_ONLY"):
-            raise Refused("This client is limited to code tasks")
         key, root = who()
         for r in c.status(tickets=True):
             if r["session"] == key and Path(r["root"]) == Path(root).resolve():
@@ -247,20 +278,24 @@ def launch(home):
 
 def main():
     command = ""
+    event = {}
     try:
         command, *args = sys.argv[1:] or [""]
+        if command == "hook":
+            event = json.load(sys.stdin.buffer)  # UTF-8, unlike sys.stdin
         named = command in ("desktop", "hook", "mcp", "end") and args
         home = profile(args[0] if named else None)
         if not command:
             launch(home)
             return
-        event = json.load(sys.stdin) if command == "hook" else {}
-        if "toolCall" in event:
-            rules = json.loads((home / "settings.json").read_text("utf8"))
-            print(json.dumps(antigravity(rules, event)))
+        key = os.environ.get("TOSSUP_SESSION")
+        if "hookEventName" in event:
+            config = json.loads((home / "settings.json").read_text("utf8"))
+            if known := antigravity(config["servers"], event):
+                hook(load(home), known, key)
+            print("{}")
             return
         c = load(home)
-        key = os.environ.get("TOSSUP_SESSION")
         if command == "desktop":
             from .desktop import desktop
 
@@ -271,11 +306,11 @@ def main():
             config = json.loads((home / "settings.json").read_text("utf8"))
             print(client_config(config, args[0], home))
         elif command == "check":
-            from .workers import connections
+            from .workers import client_config
 
             config = json.loads((home / "settings.json").read_text("utf8"))
-            for agent in ("codex", "claude"):
-                connections(config, agent, home)
+            for agent in ("codex", "claude", "antigravity"):
+                client_config(config, agent, home)
             with c.transaction() as db:
                 if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     raise Refused("Database integrity check failed")
@@ -324,6 +359,11 @@ def main():
             )
     except Exception as error:
         print(f"Tossup refused: {error}", file=sys.stderr)
+        if "hookEventName" in event:
+            # Antigravity runs the call after any other kind of failure.
+            deny = dict(decision="deny", reason=f"Tossup refused: {error}")
+            print(json.dumps(deny if event["hookEventName"] == "PreToolUse" else {}))
+            return
         if command == "desktop" and Path(sys.executable).stem == "pythonw":
             from .tray import message  # Nothing else would show why it did not open.
 

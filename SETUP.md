@@ -107,7 +107,7 @@ Agents use three Tossup tools:
 | `wait` | Keep waiting in the queue |
 | `release` | Hand over, or leave the queue. An integration saves first. |
 
-Ending a session also releases its apps. To use an app yourself, choose **Reservations > Reserve** in the tray. You wait in the same queue.
+Ending a session also releases its apps, except in Antigravity. To use an app yourself, choose **Reservations > Reserve** in the tray. You wait in the same queue.
 
 ## Connect your agents
 
@@ -121,18 +121,21 @@ Repeat this whenever `servers` or `native` changes. These commands print the ent
 & $tool preview codex
 ```
 
+```powershell
+& $tool preview antigravity
+```
+
 | Client | Merge into |
 | --- | --- |
 | Claude Code | `hooks` into `~/.claude/settings.json`, `mcpServers` into `~/.claude.json` |
 | Codex | everything into `~/.codex/config.toml`, then trust the hooks under `/hooks` |
+| Antigravity CLI | each part into the file it names, in `~/.gemini/config` |
 
 1. Remove any other `tossup` entry from project configuration, including existing worktrees. It can take precedence.
 2. Restart open sessions.
 3. Try each client on something harmless first. A disabled or untrusted hook protects nothing.
 
-Tested with Claude Code 2.1.334 and Codex 0.179.
-
-Antigravity cannot reserve an app. Its PreToolUse hook can run the same `tossup hook` command to keep it out of shared ones. Experimental.
+Tested with Claude Code 2.1.334, Codex 0.179 and Antigravity CLI 1.6.4. The Antigravity app and IDE are untested. Check that they refuse a call you haven't reserved before relying on them.
 
 ## Add a project
 

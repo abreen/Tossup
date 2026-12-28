@@ -5,9 +5,8 @@ operator is asked on the [board](board.md). The task moves to Needs you and the
 worker waits.
 
 The request shows exactly what would run, as plain text. Allowing applies to
-that one request. Denying needs a reason, which Claude Code and Codex agents
-see. Antigravity agents are only told that the request was denied. A request
-that nobody answers is denied after 50 minutes.
+that one request. Denying needs a reason, which the agent sees. A request that
+nobody answers is denied after 50 minutes.
 
 ## Asking again
 

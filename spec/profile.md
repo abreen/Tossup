@@ -1,7 +1,7 @@
 # Profile
 
 A profile is the folder that holds everything Tossup stores: `settings.json`,
-the database, attachments and worker logs. It is `.tossup` in the user's
+the database, attachments, worker logs and the settings of Antigravity workers. It is `.tossup` in the user's
 folder, or the folder in `TOSSUP_HOME`. Profiles share nothing with each other.
 
 Setup creates a virtual environment in the checkout, a profile with no shared

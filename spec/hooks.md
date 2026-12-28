@@ -1,7 +1,7 @@
 # Hooks
 
-Hooks in Claude Code and Codex run `tossup hook`. Only calls to Tossup and to
-the servers in [settings](settings.md#sharing-apps) are matched.
+Hooks in Claude Code, Codex and Antigravity run `tossup hook`. Only calls to
+Tossup and to the servers in [settings](settings.md#sharing-apps) are checked.
 
 | Event | Effect |
 | --- | --- |
@@ -19,11 +19,15 @@ client's spelling.
 
 ## Installing
 
-Setup installs no hooks. `tossup preview claude` and `tossup preview codex`
-print the entries to add, for the operator to merge. Codex must also be told to
-trust them. Print them again after changing `servers` or `native`.
+Setup installs no hooks. `tossup preview` with `claude`, `codex` or
+`antigravity` prints the entries to add, for the operator to merge. Codex must
+also be told to trust them. Print them again after changing `servers` or `native`.
 
 ## Antigravity
 
-Experimental. The same command answers Antigravity's own hook format. It
-refuses every shared app, because Antigravity cannot hold a reservation.
+The same command answers Antigravity's own hook format. Three things differ:
+
+- It has no event for the end of a session, so closing it releases nothing
+- It does not say when a call is cancelled. Tossup finds out when the next turn
+  starts, and treats the call as [interrupted](native-calls.md#interrupted-calls)
+- It needs an open folder, so that Tossup knows which checkout it works in

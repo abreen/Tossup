@@ -18,5 +18,5 @@ folder containing `.git`, or the folder itself.
 
 When an interactive session ends, its reservation is [released](reservations.md#release)
 in the background. If a call is unfinished, the
-reservation stays for [recovery](recovery.md). A client that crashes reports
-nothing, so the operator releases or cancels for it in the [tray](tray.md).
+reservation stays for [recovery](recovery.md). Antigravity, and a client that
+crashes, report nothing, so the operator releases or cancels for it in the [tray](tray.md).

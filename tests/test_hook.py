@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -12,9 +13,17 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from tossup.cli import Coordinator, Refused, antigravity, hook, load, server
+from tossup.cli import (
+    Coordinator,
+    Refused,
+    antigravity,
+    antigravity_server,
+    hook,
+    load,
+    server,
+)
 from tossup.projects import git
-from tossup.workers import Factory, hooks
+from tossup.workers import Factory, connections, hooks
 
 
 def test_hook(tmp_path):
@@ -60,8 +69,6 @@ def test_client_spelling_of_server_names(tmp_path, name):
     assert c.status()[0]["active"] == 1
     hook(c, dict(e, hook_event_name="PostToolUse"))
     c.release("s")
-    call = dict(toolCall=dict(name=tool))
-    assert antigravity(dict(servers=c.servers), call)["decision"] == "deny"
 
 
 def test_session_without_wrapper(project):
@@ -236,18 +243,125 @@ def test_codex_worker_needs_every_tool_hook(tmp_path, untrusted):
     assert ("thread/start" in client.stdin.getvalue()) == (not untrusted)
 
 
-def test_antigravity_answers():
-    settings = dict(servers={"Blender": "blender"})
+def antigravity_event(
+    folder, kind="PreToolUse", server="app", conversation="one", **more
+):
+    """As Antigravity 1.6 sends it."""
+    args = dict(ServerName=server, ToolName="edit", Arguments={})
+    call = dict(id="call", name="call_mcp_tool", args=args)
+    return dict(
+        dict(hookEventName=kind, conversationId=conversation, cwd=str(folder)),
+        **(dict(toolCall=call, stepIdx=2) if "Tool" in kind else {}),
+        **more,
+    )
 
-    def ask(name, **args):
-        call = dict(toolCall=dict(name=name, args=args))
-        return antigravity(settings, call)["decision"]
 
-    assert ask("run_command", CommandLine="git status") == "allow"
-    assert ask("call_mcp_tool", ServerName="blender", ToolName="x") == "deny"
-    assert ask("mcp__Blender__x") == "deny"
-    assert ask("call_mcp_tool", ServerName="other", ToolName="x") == "allow"
-    assert antigravity(settings, dict(toolCall=None))["decision"] == "deny"
+def test_antigravity_session(project):
+    p, root = project
+    c = p.c
+    api = server(c)
+
+    def send(kind="PreToolUse", folder=root, **more):
+        if event := antigravity(c.servers, antigravity_event(folder, kind, **more)):
+            hook(c, event)
+
+    def call(tool, conversation="one", **args):
+        send(server="tossup", conversation=conversation)
+        sent = {"antigravity.google/conversation_id": conversation}
+        return use(api, tool, sent, **args)
+
+    send("PreInvocation", invocationNum=0)
+    with pytest.raises(Refused, match="Acquire"):
+        send()
+    assert "owned" in call("acquire", targets={"device": ""})
+    assert c.status()[0]["session"] == "one"
+    assert "queued" in call("acquire", "two", targets={"device": ""})
+    with pytest.raises(Refused):
+        send(conversation="two")
+    send()
+    assert c.status()[0]["active"] == 1
+    send("PostToolUse")
+    assert not c.status()[0]["active"]
+    # A subagent uses its parent's reservation. A call that never ran ends with the turn.
+    send(conversation="child", rootConversationId="one")
+    send("PreInvocation", invocationNum=1)
+    send("Stop", conversation="child", rootConversationId="one")
+    assert not c.status()[0]["active"]
+    # A cancelled call sends nothing more, or a cancelled Stop. The app may still be working.
+    for end in (
+        dict(kind="PreInvocation", invocationNum=0),
+        dict(kind="Stop", terminationReason="USER_CANCELED"),
+    ):
+        send()
+        send(**end)
+        send("Stop", terminationReason="NO_TOOL_CALL")
+        with pytest.raises(ToolError, match="Recover"):
+            call("release")
+        send("PostToolUse")
+    assert "released" in call("release")
+    with pytest.raises(Refused, match="folder"):
+        send(folder="")
+
+
+def test_antigravity_server_names():
+    servers = {"Blender": "blender", "blender_two": "other", "a.b": "x"}
+
+    def match(name, server=None):
+        return antigravity_server(
+            servers, dict(name=name, args=dict(ServerName=server))
+        )
+
+    assert match("call_mcp_tool", "blender") == "Blender"
+    assert match("call_mcp_tool", "tossup") == "tossup"
+    assert match("call_mcp_tool", "a_b") == "a.b"
+    assert match("mcp_Blender_edit") == "Blender"
+    assert match("mcp_blender_two_edit") == "blender_two"
+    assert not match("call_mcp_tool", "files")
+    assert not match("mcp_files_edit")
+    assert not match("run_command", "Blender")
+    matcher = hooks("antigravity", dict(servers=servers), "home")["PreToolUse"][0]
+    for name in ("call_mcp_tool", "mcp_Blender_edit", "mcp_tossup_wait"):
+        assert re.search(matcher["matcher"], name)
+    assert not re.search(matcher["matcher"], "run_command")
+
+
+def test_antigravity_is_always_answered(tmp_path):
+    """It runs the call if a hook fails, so every failure has to be a denial."""
+
+    def run(event):
+        command = [sys.executable, "-m", "tossup.cli", "hook", str(tmp_path)]
+        env = {k: v for k, v in os.environ.items() if k != "TOSSUP_SESSION"}
+        text = json.dumps(event, ensure_ascii=False).encode()
+        done = subprocess.run(command, input=text, capture_output=True, env=env)
+        assert done.returncode == 0
+        return json.loads(done.stdout)
+
+    folder = tmp_path / "Café"
+    folder.mkdir()
+    event = antigravity_event(folder)
+    assert run(event)["decision"] == "deny"  # No profile
+    (tmp_path / "settings.json").write_text('{"servers": {"app": "device"}}')
+    answer = run(event)
+    assert answer["decision"] == "deny" and "Acquire" in answer["reason"]
+    assert run(antigravity_event(tmp_path, server="files")) == {}
+    assert run(antigravity_event(tmp_path, "Stop")) == {}
+    assert run(dict(hookEventName="PreToolUse"))["decision"] == "deny"
+
+
+def test_antigravity_worker_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / ".gemini").mkdir()
+    (tmp_path / ".gemini/GEMINI.md").write_text("Never post")
+    settings = dict(servers={"app": "device"}, native={"app": {"command": "x"}})
+    flag, folder = connections(settings, "antigravity", tmp_path / "home")
+    folder = Path(folder)
+    assert flag == "--gemini-dir" and (folder / "GEMINI.md").read_text() == "Never post"
+    servers = json.loads((folder / "config/mcp_config.json").read_text())["mcpServers"]
+    assert set(servers) == {"app", "tossup"}
+    assert all(s["timeoutSeconds"] == 3600 for s in servers.values())
+    assert (
+        "PreToolUse" in json.loads((folder / "config/hooks.json").read_text())["tossup"]
+    )
 
 
 def test_unreported_call_is_refused(tmp_path):

@@ -28,6 +28,11 @@ def hooks(client, settings, home):
     command = f'"{interpreter()}" -m tossup.cli hook "{home}"'
     if client == "codex" and os.name == "nt":
         command = "& " + command
+    if client == "antigravity":
+        names = "|".join(map(tool_name, ["tossup", *settings["servers"]]))
+        run = [dict(type="command", command=command, timeout=60)]
+        tools = [dict(matcher=f"^(call_mcp_tool|mcp_({names})_.*)$", hooks=run)]
+        return dict(PreToolUse=tools, PostToolUse=tools, PreInvocation=run, Stop=run)
     events = ["PreToolUse", "PostToolUse"]
     if client == "claude":
         events.append("PostToolUseFailure")
@@ -139,6 +144,9 @@ def native_servers(settings, agent, home):
     elif agent == "codex":
         for cfg in servers.values():  # Opening an application can include a build.
             cfg.setdefault("tool_timeout_sec", 3600)
+    elif agent == "antigravity":
+        for cfg in servers.values():
+            cfg.setdefault("timeoutSeconds", 3600)
     else:
         raise Refused("Unknown client")
     return servers
@@ -151,6 +159,12 @@ def client_config(settings, agent, home):
         return json.dumps(
             dict(hooks=hooks(agent, settings, home), mcpServers=servers), indent=2
         )
+    if agent == "antigravity":
+        files = {
+            "hooks.json": dict(tossup=hooks(agent, settings, home)),
+            "mcp_config.json": dict(mcpServers=servers),
+        }
+        return json.dumps(files, indent=2)
     lines = ["[hooks]"]
     lines += [f"{k} = {toml(v)}" for k, v in hooks(agent, settings, home).items()]
     for name, cfg in servers.items():
@@ -160,6 +174,21 @@ def client_config(settings, agent, home):
 
 
 def connections(settings, agent, home):
+    if agent == "antigravity":
+        # It takes hooks only from files, so its workers have their own Antigravity folder.
+        folder = Path(home) / "antigravity"
+        (folder / "config").mkdir(parents=True, exist_ok=True)
+        # The operator's own instructions still apply.
+        rules = Path.home() / ".gemini" / "GEMINI.md"
+        files = {"GEMINI.md": rules.read_text("utf8") if rules.is_file() else ""}
+        for name, body in json.loads(client_config(settings, agent, home)).items():
+            files["config/" + name] = json.dumps(body, indent=2)
+        for name, text in files.items():
+            file = folder / name
+            # Another worker may be reading it.
+            if not file.is_file() or file.read_text("utf8") != text:
+                file.write_text(text, "utf8")
+        return ["--gemini-dir", str(folder)]
     servers = native_servers(settings, agent, home)
     if agent == "claude":
         return [
@@ -261,11 +290,7 @@ class Factory:
                 TOSSUP_SESSION=run,
                 TOSSUP_HOME=str(Path(self.board.c.database).parent),
             )
-            flags = (
-                connections(self.settings, agent, env["TOSSUP_HOME"])
-                if agent != "antigravity"
-                else []
-            )
+            flags = connections(self.settings, agent, env["TOSSUP_HOME"])
             shared = ["tossup", *self.settings.get("native", {})]
             if agent == "claude":
                 args = [
@@ -300,8 +325,7 @@ class Factory:
                     key = f"mcp_servers.{name}.default_tools_approval_mode"
                     args.extend(["-c", f"{key}={toml('approve')}"])
             elif agent == "antigravity":
-                args = [cfg.get("exe", "agy"), "acp"]
-                env["TOSSUP_CODE_ONLY"] = "1"
+                args = [cfg.get("exe", "agy"), "acp", *flags]
             else:
                 raise Refused("Unverified client")
             with (Path(env["TOSSUP_HOME"]) / f"worker-{t['id']}.log").open("a") as log:
@@ -328,7 +352,7 @@ class Factory:
                     elif agent == "antigravity":
                         from .acp import converse
 
-                        converse(self, p, t, cfg, prompt, env)
+                        converse(self, p, t, cfg, prompt)
                     else:
                         with p.stdin:
                             p.stdin.write(prompt)

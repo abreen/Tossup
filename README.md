@@ -7,7 +7,7 @@
 
 - **Run many agents at once**, across providers and harnesses. Each session waits in a queue for the resource it needs.
 - **Reserve a resource for yourself** at any time, such as for playtesting or acceptance testing.
-- **Queue tasks for agents** from Claude Code, Codex and Google Antigravity in an experimental software factory. The factory waits its turn through Tossup too. Antigravity can only do work that needs no shared app.
+- **Queue tasks for agents** from Claude Code, Codex and Google Antigravity in an experimental software factory. The factory waits its turn through Tossup too.
 
 For example, say you're making an open source game. Claude Code is modeling a tree in Blender while Codex builds a level in Godot. A third session also needs Blender, so it waits in line. When the tree is done, Tossup saves the scene and hands Blender over. When you want to playtest, you reserve Godot, and the agents wait for you.
 

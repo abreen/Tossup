@@ -27,3 +27,4 @@ open until the client reports its end or the operator uses
 
 This depends on the turn ID that clients send. A call without one is refused.
 Claude Code sends none until the first message after it starts or resumes.
+Antigravity reports the start of each turn instead.

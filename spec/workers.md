@@ -12,11 +12,15 @@ earlier workers wrote. A project can add instructions with
 | --- | --- |
 | Claude Code | Auto mode |
 | Codex | Workspace sandbox, without network access. It starts only if Tossup's [hooks](hooks.md) are trusted |
-| Antigravity | Code only, without shared apps. Tested only with a simulated client |
+| Antigravity | Asks before edits and commands. It stops if Tossup's [hooks](hooks.md) do not run |
 
 Tossup's tools and the shared servers need no approval, because reservations
 guard them. Anything else the client does not allow becomes a
 [permission request](permissions.md).
+
+Antigravity workers use their own settings folder, `antigravity` in the
+[profile](profile.md), with a copy of the operator's `GEMINI.md`. Other personal
+Antigravity settings do not apply to them.
 
 Stopping a worker closes the client and what it started, except apps that
 Tossup opened. A reservation with an unfinished call stays for

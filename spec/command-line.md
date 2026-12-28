@@ -5,7 +5,7 @@
 | `tossup` | Open the desktop app |
 | `tossup check` | Check the settings, database and [integrations](integrations.md) |
 | `tossup status` | Print the [reservations](reservations.md) |
-| `tossup preview claude` or `codex` | Print the client's [hook](hooks.md#installing) and server entries |
+| `tossup preview claude`, `codex` or `antigravity` | Print the client's [hook](hooks.md#installing) and server entries |
 | `tossup projects` | List [projects](projects.md) |
 | `tossup register NAME PATH [EXTENSIONS]` | Register a project |
 | `tossup archive NAME`, `tossup restore NAME` | Archive or restore a project |

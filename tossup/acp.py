@@ -1,12 +1,33 @@
-"""ACP workers can do code tasks without connecting unqualified shared applications."""
+"""Antigravity workers speak the Agent Client Protocol."""
 
 import json
 
+from .cli import antigravity_server
 from .core import Refused
-from .workers import interpreter
 
 
-def converse(factory, process, task, model, prompt, env):
+def permitted(board, run, call):
+    """Reservations guard shared apps, so their calls skip the board once Tossup's hook has
+    recorded them."""
+    server = antigravity_server(
+        board.c.servers, dict(name=call.get("name", ""), args=call.get("args"))
+    )
+    if server == "tossup":
+        return "allow", ""
+    if server:
+        with board.c.transaction() as db:
+            if db.execute(
+                "SELECT 1 FROM calls WHERE session=? AND id=?",
+                (run, call["toolCallId"]),
+            ).fetchone():
+                return "allow", ""
+        raise Refused("Antigravity did not run Tossup's hooks. Update it and try again")
+    # A repeated request differs only in its ID.
+    request = {k: v for k, v in call.items() if k != "toolCallId"}
+    return board.ask(run, dict(request, id=call["toolCallId"]))
+
+
+def converse(factory, process, task, model, prompt):
     def send(**payload):
         print(json.dumps({"jsonrpc": "2.0", **payload}), file=process.stdin, flush=True)
 
@@ -20,8 +41,14 @@ def converse(factory, process, task, model, prompt, env):
         clientCapabilities={},
         clientInfo={"name": "tossup", "version": "1"},
     )
+
+    def say(i, text):
+        content = [dict(type="text", text=text)]
+        request(i, "session/prompt", sessionId=session, prompt=content)
+
     session = task["conversation"]
     messages = []
+    denied = ""
     for line in process.stdout:
         event = json.loads(line)
         i = event.get("id")
@@ -31,18 +58,16 @@ def converse(factory, process, task, model, prompt, env):
             data = event.get("params", {})
             if event["method"] == "session/request_permission":
                 choice = {"outcome": "cancelled"}
-                call = data["toolCall"]
-                name = call.get("name", "")
-                args = call.get("args") or call.get("rawInput") or {}
-                server = args.get("ServerName") or args.get("serverName")
-                foreign = (
-                    name.startswith("mcp_") and not name.startswith("mcp_tossup_")
-                ) or (name in ("call_mcp_tool", "mcp_tool") and server != "tossup")
-                if not foreign and factory.board.ask(task["run"], call)[0] == "allow":
-                    for opt in data["options"]:
-                        if opt["kind"] == "allow_once":
-                            choice = dict(outcome="selected", optionId=opt["optionId"])
-                            break
+                decision, reason = permitted(
+                    factory.board, task["run"], data["toolCall"]
+                )
+                if decision != "allow":
+                    denied = f"Your request was denied: {reason or 'no reason given'}"
+                wanted = "allow_once" if decision == "allow" else "reject_once"
+                for opt in data["options"]:
+                    if opt["kind"] == wanted:
+                        choice = dict(outcome="selected", optionId=opt["optionId"])
+                        break
                 send(id=i, result=dict(outcome=choice))
             elif i is not None:
                 send(id=i, error=dict(code=-32601, message="Unsupported request"))
@@ -53,21 +78,7 @@ def converse(factory, process, task, model, prompt, env):
             continue
         result = event["result"]
         if i == 1:
-            tool = dict(
-                name="tossup",
-                command=interpreter(),
-                args=["-m", "tossup.cli", "mcp"],
-                env=[
-                    dict(name=k, value=env[k])
-                    for k in (
-                        "TOSSUP_HOME",
-                        "TOSSUP_ROOT",
-                        "TOSSUP_SESSION",
-                        "TOSSUP_CODE_ONLY",
-                    )
-                ],
-            )
-            params = dict(cwd=task["tree"], mcpServers=[tool])
+            params = dict(cwd=task["tree"], mcpServers=[])  # Its folder lists them.
             if session:
                 params.update(sessionId=session)
             request(2, "session/resume" if session else "session/new", **params)
@@ -91,15 +102,14 @@ def converse(factory, process, task, model, prompt, env):
                 value=model["effort"],
             )
         elif i in (4, 5):
-            request(
-                6,
-                "session/prompt",
-                sessionId=session,
-                prompt=[dict(type="text", text=prompt)],
-            )
-        elif i == 6:
+            say(6, prompt)
+        elif i >= 6:
             if result["stopReason"] != "end_turn":
                 raise Refused(result["stopReason"])
+            if denied:  # A denial ends the turn and has no room for a reason.
+                say(i + 1, denied)
+                denied = ""
+                continue
             if messages:
                 with factory.board.c.transaction() as db:
                     factory.board.log(db, task["id"], "worker", "".join(messages))
