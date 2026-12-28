@@ -1,6 +1,6 @@
 # Working on Tossup
 
-Read ARCHITECTURE.md before changing behavior. This is a clean implementation. Keep the old installation running and the reference sources read-only. Work in this folder, in one session, without subagents.
+Read ARCHITECTURE.md before changing behavior. This is a clean implementation. Keep reference sources read-only. Work in this folder, in one session, without subagents.
 
 Tossup coordinates access. Agents use native application tools. Simplicity is a product requirement.
 

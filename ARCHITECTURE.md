@@ -6,15 +6,15 @@ Tossup coordinates humans and agents sharing local development resources. Applic
 
 Each client connects to Tossup for coordination and directly to each application's native MCP server for work. The native server owns discovery, schemas, execution, errors, images and future tools. An ordinary new upstream tool must work without a Tossup change.
 
-A client hook asks Tossup whether this session owns the mapped resource. It supplies session identity and server identity. The client retains its normal permission checks. Tossup never needs the application payload for this decision. Denials explain how to acquire access. A client's worktree alone cannot identify the owner.
+A client hook asks Tossup whether this session owns the mapped resource. It supplies session identity and server identity. The client retains its normal permission checks. Tossup never needs the application payload for this decision. Denials explain how to acquire access. A client's worktree alone cannot identify the owner. Desktop apps start sessions without Tossup, so the hook also reports each Tossup tool call. The coordination server matches the call ID to that session and refuses unreported calls.
 
-A successful check starts an in-flight operation. Completion ends it. A missing completion requires reconciliation before handoff. Verify each client's identity and completion events before relying on its hooks. Only a demonstrated client limitation justifies a transparent forwarding fallback. It must preserve native calls and results. Clients lacking reliable enforcement cannot run unattended on shared applications.
+A successful check starts an in-flight operation. Completion ends it. Clients send no completion for some failed or denied calls. They run Tossup calls in order, so a later one from the same agent proves its earlier calls returned. Otherwise a missing completion requires reconciliation before handoff. Verify each client's identity and completion events before relying on its hooks. Only a demonstrated client limitation justifies a transparent forwarding fallback. It must preserve native calls and results. Clients lacking reliable enforcement cannot run unattended on shared applications.
 
 ## Ownership
 
 One scheduler handles interactive sessions, factory workers and the operator. Sessions have distinct identities even in one checkout. A reservation covers an exclusive resource or an atomic set. Queue conflicting requests fairly, permit independent work and avoid holding one resource while waiting to upgrade to a conflicting set.
 
-Resources move from available through preparation to owned, then through release to available. An uncertain result blocks reuse until recovery. Human-opened applications belong to the operator until explicitly released. Verify process, document and worktree before access. Never infer completion from elapsed time. Release may leave a healthy application open.
+Resources move from available through preparation to owned, then through release to available. A known refusal returns to the previous state. An uncertain result blocks reuse until recovery. Git runs outside the database transaction so slow repositories never stall other sessions. Human-opened applications belong to the operator until explicitly released. Verify process, document and worktree before access. Never infer completion from elapsed time. Release may leave a healthy application open.
 
 ## Responsibilities
 

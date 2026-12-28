@@ -91,6 +91,7 @@ class Operator:
         self.c = factory.board.c
         self.trees = {}
         self.discovery_error = ""
+        self.loop_error = ""
         self.jobs = set()
         self.lock = threading.Lock()
 
@@ -145,7 +146,7 @@ class Operator:
             raise Refused("Check Status before using the application")
 
     def status(self):
-        lines = [self.discovery_error] if self.discovery_error else []
+        lines = [e for e in (self.discovery_error, self.loop_error) if e]
         for row in self.c.status():
             targets = ", ".join(
                 f"{name} · {target}" if target else name

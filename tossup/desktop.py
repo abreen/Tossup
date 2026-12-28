@@ -97,7 +97,7 @@ def web(factory, key):
         elif op == "Add":
             b.add(**data)
         elif op == "Discard":
-            b.discard(data["task"])
+            return b.discard(data["task"], data.get("confirmed"))
         elif op == "Merge":
             b.merge(**data)
         elif op == "Answer":
@@ -190,12 +190,16 @@ def desktop(home, c, settings):
     def pump():
         next_refresh = 0
         while not server.should_exit:
-            if time.monotonic() >= next_refresh:
-                operator.background(operator.refresh, "discover")
-                next_refresh = time.monotonic() + 15
-            operator.pump()
-            factory.pump()
-            icon.update_menu()
+            try:
+                if time.monotonic() >= next_refresh:
+                    operator.background(operator.refresh, "discover")
+                    next_refresh = time.monotonic() + 15
+                operator.pump()
+                factory.pump()
+                icon.update_menu()
+                operator.loop_error = ""
+            except Exception as error:  # A busy database must not stop the queue.
+                operator.loop_error = f"Retrying after an error: {error}"
             time.sleep(2)
 
     thread = threading.Thread(target=server.run, daemon=True)

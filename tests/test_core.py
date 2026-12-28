@@ -49,6 +49,49 @@ def test_fault(tmp_path):
     assert not c.status()
 
 
+def test_known_failures_keep_working(tmp_path):
+    """A refusal leaves nothing uncertain, so nobody has to recover it."""
+
+    class App:
+        broken = "prepare"
+
+        def step(self, name):
+            if self.broken == name:
+                raise Refused("known problem")
+
+        def prepare(self, *args):
+            self.step("prepare")
+
+        def verify(self, *args):
+            self.step("verify")
+
+        def release(self, *args):
+            self.step("release")
+
+    app = App()
+    c = Coordinator(tmp_path / "db", {"x": "a", "y": "b"}, {"a": app})
+    with pytest.raises(Refused, match="known"):
+        c.acquire("one", tmp_path, {"a": ""})
+    assert not c.status()
+    app.broken = ""
+    assert c.acquire("two", tmp_path, {"a": ""}) == "owned"
+    app.broken = "verify"
+    for _ in range(2):
+        with pytest.raises(Refused, match="known"):
+            c.begin("two", "x", "call", tmp_path)
+    app.broken = "release"
+    with pytest.raises(Refused, match="known"):
+        c.release("two")
+    app.broken = ""
+    with pytest.raises(Refused, match="known"):
+        with c.operation("two", "a", temporary=("b",)):
+            raise Refused("known problem")
+    [row] = c.status()
+    assert (row["phase"], row["active"], row["targets"]) == ("owned", 0, {"a": ""})
+    c.release("two")
+    assert not c.status()
+
+
 def test_cancellation(tmp_path):
     import time
 

@@ -143,7 +143,7 @@ export function actionsFor(task: Task, factory: FactoryTask | undefined): Action
   if (task.column === "Needs you" && task.question && !running) actions.push("reply");
   if (task.column === "Review" && !going) actions.push("merge");
   if ((task.column === "Review" || task.column === "Stuck") && !going) actions.push("send_back", "discard");
-  if(task.column==="Backlog" && task.worktree && !going) actions.push("discard");
+  if ((task.column === "Backlog" || task.column === "Done") && task.worktree && !going) actions.push("discard");
   if (going) actions.push("stop");
   return actions;
 }

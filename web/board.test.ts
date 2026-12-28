@@ -57,8 +57,9 @@ describe("a taken task", () => {
     expect(actionsFor({ ...TASK, column: "Stuck" }, IDLE)).toEqual(["send_back", "discard"]);
     expect(actionsFor({ ...TASK, column: "Review" }, { ...IDLE, discarding: 100 })).toEqual([]);
     expect(actionsFor({ ...TASK, column: "Merging" }, RUNNING)).toEqual(["stop"]);
-    expect(actionsFor({ ...TASK, column: "Done" }, IDLE)).toEqual([]);
-    expect(actionsFor({ ...TASK, column: "Done" }, undefined)).toEqual([]);
+    expect(actionsFor({ ...TASK, column: "Done", worktree: "" }, IDLE)).toEqual([]);
+    expect(actionsFor({ ...TASK, column: "Done", worktree: "C:/work" }, IDLE)).toEqual(["discard"]);
+    expect(actionsFor({ ...TASK, column: "Done", worktree: "" }, undefined)).toEqual([]);
   });
 
   test("says what its session is doing and for how long", () => {

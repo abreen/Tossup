@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -19,42 +20,124 @@ def load(home):
     return Coordinator(home / "state.sqlite", settings["servers"], apps)
 
 
-def hook(c, event, key):
+def checkout(folder):
+    """The Git checkout holding this folder, or the folder itself outside Git."""
+    folder = Path(folder).resolve(strict=True)
+    return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), folder)
+
+
+SHELLS = ("Bash", "PowerShell", "shell", "shell_command", "exec_command")
+
+
+def guard(settings, event):
+    """Why a shell command may not go around a reservation, such as by closing an editor."""
+    given = event.get("tool_input") or {}
+    command = given.get("command") or given.get("cmd") or ""
+    if isinstance(command, list):
+        command = " ".join(command)
+    for rule in settings.get("shell_deny", []):
+        allowed = rule.get("unless")
+        if re.search(rule["pattern"], command, re.I) and not (
+            allowed and re.fullmatch(allowed, command, re.I)
+        ):
+            return rule["message"]
+
+
+def antigravity(settings, event):
+    """Its hooks use their own format. It cannot hold a reservation, so shared servers stay closed."""
+    try:
+        call = event["toolCall"]
+        name, args = call["name"], call.get("args") or {}
+        server = args.get("ServerName") or args.get("serverName") or ""
+        if name.startswith("mcp__"):
+            server = name.split("__")[1]
+        reason = None
+        if server.casefold() in {s.casefold() for s in settings["servers"]}:
+            reason = "Use a Claude or Codex session for this shared application"
+        elif name == "run_command":
+            command = args.get("CommandLine") or args.get("command")
+            if not command:
+                raise Refused("Missing command")
+            reason = guard(settings, dict(tool_input=dict(command=command)))
+    except Exception as error:
+        reason = f"Tossup could not check this call: {error}"
+    return dict(decision="deny", reason=reason) if reason else dict(decision="allow")
+
+
+def hook(c, event, key=None):
+    """Clients started without a session key are identified by their own session."""
     name = event.get("tool_name", "")
+    agent = event.get("agent_id") or ""
+    if event["hook_event_name"] == "SubagentStop":
+        if agent:
+            c.settle(key or event["session_id"], agent)
+        return
+    if name.startswith("mcp__tossup__"):
+        # Clients run these calls one at a time, so this agent's earlier ones have returned.
+        # A denied call, and every failed Codex call, sends no event of its own.
+        if event["hook_event_name"] == "PreToolUse" and name != "mcp__tossup__approve":
+            c.settle(key or event["session_id"], agent)
+        if not key and event["hook_event_name"] == "PreToolUse":
+            with c.transaction() as db:
+                db.execute(
+                    "INSERT OR REPLACE INTO identities VALUES(?,?,?)",
+                    (
+                        event["tool_use_id"],
+                        event["session_id"],
+                        str(checkout(event["cwd"])),
+                    ),
+                )
+        return
     for server in sorted(c.servers, key=len, reverse=True):
         if not name.startswith("mcp__" + server + "__"):
             continue
         session = event["session_id"]
-        if not key or not session:
+        if not session:
             raise Refused("Missing session identity")
-        with c.transaction() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS bindings(key TEXT PRIMARY KEY,session TEXT)"
-            )
-            db.execute("INSERT OR IGNORE INTO bindings VALUES(?,?)", (key, session))
-            if (
+        if key:
+            with c.transaction() as db:
                 db.execute(
-                    "SELECT session FROM bindings WHERE key=?", (key,)
-                ).fetchone()[0]
-                != session
-            ):
-                raise Refused("Start each client with its own Tossup session")
-        args = (key, server, event["tool_use_id"])
+                    "CREATE TABLE IF NOT EXISTS bindings(key TEXT PRIMARY KEY,session TEXT)"
+                )
+                db.execute("INSERT OR IGNORE INTO bindings VALUES(?,?)", (key, session))
+                if (
+                    db.execute(
+                        "SELECT session FROM bindings WHERE key=?", (key,)
+                    ).fetchone()[0]
+                    != session
+                ):
+                    raise Refused("Start each client with its own Tossup session")
+        args = (key or session, server, event["tool_use_id"])
         match event["hook_event_name"]:
             case "PreToolUse":
-                c.begin(*args, event["cwd"])
-            case "PostToolUse":
+                c.begin(*args, checkout(event["cwd"]), agent)
+            case "PostToolUse" | "PostToolUseFailure":
                 c.finish(*args)
-            case "PostToolUseFailure":
-                pass  # uncertain execution requires reconciliation
             case _:
                 raise Refused("Unrecognized tool event")
         return
 
 
-def server(c, key, root):
+def identify(c, meta):
+    """Match a tool call to the session whose hook reported it. Both clients send its ID."""
+    sent = (meta and meta.model_extra) or {}
+    call = sent.get("claudecode/toolUseId") or sent.get("callId")
+    with c.transaction() as db:
+        row = db.execute(
+            "DELETE FROM identities WHERE id=? RETURNING session,root", (call,)
+        ).fetchone()
+    if not row:
+        raise Refused(
+            "Tossup's hook did not report this call. Ask the operator to install or trust it"
+        )
+    return row["session"], Path(row["root"])
+
+
+def server(c, key=None, root=None):
+    """A key fixes one session for a worker. Otherwise each call names its session."""
     import asyncio
     import functools
+    from contextvars import ContextVar
 
     from mcp.server.fastmcp import FastMCP
 
@@ -66,6 +149,9 @@ def server(c, key, root):
             def decorate(fn):
                 @functools.wraps(fn)
                 async def run(*args, **kwargs):
+                    if not key:
+                        meta = api.get_context().request_context.meta
+                        caller.set(await asyncio.to_thread(identify, c, meta))
                     return await asyncio.to_thread(fn, *args, **kwargs)
 
                 register(run)
@@ -74,22 +160,25 @@ def server(c, key, root):
             return decorate
 
     api = LocalTools("Tossup")
+    caller = ContextVar("caller", default=(key, root))
+    who = caller.get
 
     @api.tool()
     def status() -> dict:
-        return dict(resources=c.servers, requests=c.status(), session=key)
+        return dict(resources=c.servers, requests=c.status(), session=who()[0])
 
     @api.tool()
     def acquire(targets: dict[str, str | None], wait: float = 0) -> str:
         """Map each resource to a checkout-relative target or an empty string. Null reserves a companion without opening it or authorizing calls. Retry queued requests with identical arguments."""
         if os.environ.get("TOSSUP_CODE_ONLY"):
             raise Refused("This client is limited to code tasks")
-        return c.acquire(key, root, targets, wait)
+        return c.acquire(*who(), targets, wait)
 
     @api.tool()
     def wait(seconds: float = 10) -> str:
         if os.environ.get("TOSSUP_CODE_ONLY"):
             raise Refused("This client is limited to code tasks")
+        key, root = who()
         for r in c.status(tickets=True):
             if r["session"] == key and Path(r["root"]) == Path(root).resolve():
                 return c.advance(
@@ -104,42 +193,81 @@ def server(c, key, root):
     @api.tool()
     def release() -> str:
         """Save and release this reservation or cancel the queue entry."""
-        c.release(key)
+        c.release(who()[0])
         return "released"
 
     from .board import Board
     from .projects import asset_tools
-    from .workers import worker_tools
+    from .workers import draft_tool, worker_tools
 
-    worker_tools(api, Board(c), key, root)
-    asset_tools(api, c, root)
+    board = Board(c)
+    draft_tool(api, board, who)
+    if key:
+        worker_tools(api, board, key, root)
+    asset_tools(api, c, who)
     for name, app in c.apps.items():
         if hasattr(app, "tools"):
-            app.tools(api, c, key, root)
+            app.tools(api, c, who)
     return api
+
+
+def end_session(home, session):
+    """Save and release outside the hook. The closing client can stop its own hooks."""
+    import subprocess
+
+    from .workers import interpreter
+
+    subprocess.Popen(
+        [interpreter(), "-m", "tossup.cli", "end", str(home), session],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        start_new_session=True,
+    )
 
 
 def main():
     try:
         command, *args = sys.argv[1:]
         home = Path(
-            args[0] if command == "desktop" and args else os.environ["TOSSUP_HOME"]
+            args[0]
+            if command in ("desktop", "hook", "mcp", "end") and args
+            else os.environ["TOSSUP_HOME"]
         ).resolve(strict=True)
+        event = json.load(sys.stdin) if command == "hook" else {}
+        if "toolCall" in event:
+            rules = json.loads((home / "settings.json").read_text("utf8"))
+            print(json.dumps(antigravity(rules, event)))
+            return
+        if event.get("tool_name") in SHELLS:
+            rules = json.loads((home / "settings.json").read_text("utf8"))
+            if reason := guard(rules, event):
+                from .projects import Projects
+
+                try:
+                    Projects(load(home)).find(checkout(event["cwd"]))
+                except Refused:  # User configuration also covers unrelated folders.
+                    return
+                raise Refused(reason)
+            return
         c = load(home)
+        key = os.environ.get("TOSSUP_SESSION")
         if command == "desktop":
             from .desktop import desktop
 
             desktop(home, c, json.loads((home / "settings.json").read_text("utf8")))
         elif command == "preview":
-            from .workers import hooks
+            from .workers import client_config
 
-            print(json.dumps({"hooks": hooks(args[0])}, indent=2))
+            config = json.loads((home / "settings.json").read_text("utf8"))
+            print(client_config(config, args[0], home))
         elif command == "check":
             from .workers import connections
 
             config = json.loads((home / "settings.json").read_text("utf8"))
             for agent in ("codex", "claude"):
-                connections(config, agent)
+                connections(config, agent, home)
             with c.transaction() as db:
                 if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     raise Refused("Database integrity check failed")
@@ -172,13 +300,17 @@ def main():
             else:
                 p.archive(args[0], command == "archive")
         elif command == "hook":
-            hook(c, json.load(sys.stdin), os.environ["TOSSUP_SESSION"])
+            if event["hook_event_name"] == "SessionEnd":
+                if not key:
+                    end_session(home, event["session_id"])
+            else:
+                hook(c, event, key)
+        elif command == "end":
+            c.settle(args[1])
+            c.release(args[1])
         elif command == "mcp":
-            server(
-                c,
-                os.environ["TOSSUP_SESSION"],
-                Path(os.environ["TOSSUP_ROOT"]).resolve(strict=True),
-            ).run()
+            root = checkout(os.environ["TOSSUP_ROOT"]) if key else None
+            server(c, key, root).run()
         elif command == "run":
             import subprocess
             import uuid
@@ -188,11 +320,12 @@ def main():
             key = uuid.uuid4().hex
             client = Path(args[0]).stem.lower()
             config = json.loads((home / "settings.json").read_text("utf8"))
-            flags = connections(config, client)
+            flags = connections(config, client, home)
             code = subprocess.call(
                 [args[0], *flags, *args[1:]],
                 env=dict(os.environ, TOSSUP_SESSION=key, TOSSUP_ROOT=str(Path.cwd())),
             )
+            c.settle(key)
             for item in c.status():
                 if item["session"] == key:
                     c.release(key)

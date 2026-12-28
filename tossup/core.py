@@ -30,6 +30,13 @@ class Coordinator:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS calls(session TEXT, id TEXT, server TEXT, PRIMARY KEY(session,id))"
             )
+            if not any(
+                r["name"] == "agent" for r in db.execute("PRAGMA table_info(calls)")
+            ):
+                db.execute("ALTER TABLE calls ADD COLUMN agent TEXT DEFAULT ''")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS identities(id TEXT PRIMARY KEY, session TEXT, root TEXT)"
+            )
 
     @contextmanager
     def transaction(self):
@@ -125,7 +132,9 @@ class Coordinator:
         retained = {
             k: v for k, v in targets.items() if k not in temporary or v is not None
         }
-        with self.protect(ticket, "owned", retained if temporary else None):
+        with self.protect(
+            ticket, "owned", retained if temporary else None, refused=None
+        ):
             for name, target in targets.items():
                 if name in self.apps and target is not None:
                     if adopt_pid is not None:
@@ -141,31 +150,41 @@ class Coordinator:
         ).rowcount
 
     @contextmanager
-    def protect(self, ticket, success, targets=None):
+    def protect(self, ticket, success, targets=None, *, refused="owned", held=None):
+        """Refused means a known state, so the reservation returns to its owner or ends.
+        Any other failure leaves the application uncertain and needs recovery."""
         try:
             yield
+        except Refused:
+            with self.transaction() as db:
+                if refused:
+                    self.phase(db, ticket, refused)
+                    if held is not None:
+                        self.retarget(db, ticket, held)
+                else:
+                    db.execute("DELETE FROM requests WHERE ticket=?", (ticket,))
+            raise
         except Exception as error:
             with self.transaction() as db:
                 self.phase(db, ticket, "recovery", str(error))
             raise
         with self.transaction() as db:
-            if success == "verify":
-                current = db.execute(
-                    "SELECT 1 FROM requests WHERE ticket=? AND phase='owned'", (ticket,)
-                ).fetchone()
-            elif success:
+            if success:
                 current = self.phase(db, ticket, success)
                 if targets is not None:
-                    db.execute(
-                        "UPDATE requests SET targets=? WHERE ticket=?",
-                        (json.dumps(targets, sort_keys=True), ticket),
-                    )
+                    self.retarget(db, ticket, targets)
             else:
                 current = db.execute(
                     "DELETE FROM requests WHERE ticket=?", (ticket,)
                 ).rowcount
             if not current:
                 raise Refused("Reservation changed during operation")
+
+    def retarget(self, db, ticket, targets):
+        db.execute(
+            "UPDATE requests SET targets=? WHERE ticket=?",
+            (json.dumps(targets, sort_keys=True), ticket),
+        )
 
     def owner(self, db, session):
         row = db.execute(
@@ -175,16 +194,24 @@ class Coordinator:
             raise Refused("Acquire this resource in this session first")
         return Path(row["root"]), json.loads(row["targets"]), row["ticket"]
 
-    def begin(self, session, server, call, root):
+    def begin(self, session, server, call, root, agent=""):
         with self.transaction() as db:
             path, targets, ticket = self.owner(db, session)
             name = self.servers[server]
             if not call or targets.get(name) is None or Path(root).resolve() != path:
                 raise Refused(f"Acquire {name} in this worktree first")
-            db.execute("INSERT INTO calls VALUES(?,?,?)", (session, call, server))
-        if name in self.apps:
-            with self.protect(ticket, "verify"):
+            db.execute(
+                "INSERT INTO calls VALUES(?,?,?,?)", (session, call, server, agent)
+            )
+        try:
+            if name in self.apps:
                 self.apps[name].verify(path, targets[name])
+            with self.transaction() as db:
+                if self.owner(db, session)[2] != ticket:
+                    raise Refused("Reservation changed during operation")
+        except Exception:  # The client has not run this call.
+            self.settle(session, call=call)
+            raise
 
     def finish(self, session, server, call):
         with self.transaction() as db:
@@ -193,6 +220,14 @@ class Coordinator:
                 (session, call, server),
             ).rowcount:
                 raise Refused("Unknown call")
+
+    def settle(self, session, agent=None, call=None):
+        """Forget calls their client is known to have returned from."""
+        with self.transaction() as db:
+            db.execute(
+                "DELETE FROM calls WHERE session=? AND agent=ifnull(?,agent) AND id=ifnull(?,id)",
+                (session, agent, call),
+            )
 
     def idle(self, db, session):
         if db.execute("SELECT 1 FROM calls WHERE session=?", (session,)).fetchone():
@@ -221,15 +256,11 @@ class Coordinator:
                     raise Refused(
                         "A required resource is busy or queued. Try again when free"
                     )
-                db.execute(
-                    "UPDATE requests SET targets=? WHERE ticket=?",
-                    (
-                        json.dumps(targets | dict.fromkeys(extra), sort_keys=True),
-                        ticket,
-                    ),
-                )
+                self.retarget(db, ticket, targets | dict.fromkeys(extra))
             self.phase(db, ticket, "busy")
-        with self.protect(ticket, "owned", targets if drop or extra else None):
+        with self.protect(
+            ticket, "owned", targets if drop or extra else None, held=dict(targets)
+        ):
             if resource in self.apps:
                 self.apps[resource].verify(root, targets[resource])
             yield root, targets[resource]

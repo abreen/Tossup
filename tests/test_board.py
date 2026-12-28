@@ -1,6 +1,9 @@
 import time
 
+import pytest
+
 from tossup.board import Board
+from tossup.core import Refused
 from tossup.projects import git
 
 
@@ -46,6 +49,60 @@ def test_flow(project):
     assert b.prepare(next_task) == tree
     b.end(next_task["run"], "failed")
     b.discard(j)
+    assert not tree.exists()
+
+
+def finished(b, p, root, name="Built"):
+    """A task whose worktree holds committed work, claimed assets and build output."""
+    settings = dict(models={"demo": dict(agent="local", enabled=True)}, running=1)
+    i = b.add("lab", name, model="demo")
+    b.change(i, "Ready")
+    task = b.take(settings)
+    tree = b.prepare(task)
+    p.assets(tree, "claim", ["one.bin"])
+    (tree / ".gitignore").write_text("Intermediate/\n")
+    (tree / "one.bin").write_bytes(b"one")
+    (tree / "Intermediate").mkdir()
+    (tree / "Intermediate/cache").write_text("output")
+    git(tree, "add", ".")
+    git(tree, "commit", "-m", "edit")
+    b.report(task["run"], "Review", "done")
+    b.end(task["run"])
+    return i, tree
+
+
+def test_discard_built_task(project):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    assert b.discard(i) == b.discard(i, ["Saved/"]) == ["Intermediate/"]
+    assert tree.exists() and b.tasks()
+    (tree / "stray").write_text("unsaved")
+    with pytest.raises(Refused, match="open edits"):
+        b.discard(i, ["Intermediate/"])
+    (tree / "stray").unlink()
+    branch = b.tasks()[0]["branch"]
+    b.discard(i, ["Intermediate/"])
+    assert not tree.exists() and not b.tasks() and not p.c.status()
+    assert git(root, "show", branch + ":one.bin") == "one"
+    assert p.assets(root, "claim", ["one.bin"])
+
+
+def test_merge_beside_untracked_files(project):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    (root / "notes.txt").write_text("mine")
+    (root / "one.bin").write_bytes(b"mine")
+    with pytest.raises(Refused, match="one.bin"):
+        b.merge(i)
+    assert (root / "one.bin").read_bytes() == b"mine"
+    (root / "one.bin").unlink()
+    b.merge(i)
+    assert (root / "one.bin").read_bytes() == b"one"
+    assert (root / "notes.txt").read_text() == "mine"
+    assert b.discard(i) == ["Intermediate/"]
+    b.discard(i, ["Intermediate/"])
     assert not tree.exists()
 
 
@@ -97,10 +154,6 @@ def test_permissions(project):
 
 
 def test_interrupted_merge(project):
-    import pytest
-
-    from tossup.core import Refused
-
     p, root = project
     board = Board(p.c)
     task = board.add("lab", "Interrupted merge")

@@ -814,8 +814,22 @@ function askMerge(): void {
 function askDiscard(): void {
   const task = viewedTask();
   if (!task) return;
-  showViewConfirm(`Discard “${task.title}”? This removes the card and its clean worktree. Local branches and commits are kept. Save or move any local files first.`,
-    "Discard", "discard", () => viewChange("discard it", "Discard", {task:task.id,}));
+  showViewConfirm(`Discard “${task.title}”? This removes the card and its worktree. The branch and its commits are kept.`,
+    "Discard", "discard", () => discard(task.id));
+}
+
+/** Git keeps no copy of ignored files, so Tossup names them and waits for a second yes. */
+async function discard(task: number, confirmed: string[] | null = null): Promise<void> {
+  try {
+    const ignored: string[] | null = await call("Discard", { task, confirmed });
+    if (!ignored) return viewDialog.close();
+    const more = ignored.length > 12 ? ` and ${ignored.length - 12} more` : "";
+    showViewConfirm(`This permanently deletes files Git ignores: ${ignored.slice(0, 12).join(", ")}${more}. Delete them?`,
+      "Delete and discard", "discard", () => discard(task, ignored));
+  } catch (error) {
+    showViewConfirm(null);
+    if (!(error instanceof Refused)) showViewError(`Could not discard it: ${said(error)}`);
+  }
 }
 
 function askStop(): void {

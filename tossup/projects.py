@@ -2,7 +2,10 @@
 
 import json
 import os
+import sqlite3
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from .core import Refused
@@ -14,6 +17,7 @@ def git(root, *args):
         capture_output=True,
         encoding="utf8",
         timeout=1800,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         env={
             k: v
             for k, v in os.environ.items()
@@ -35,6 +39,10 @@ def git(root, *args):
 def generation(folder):
     info = Path(folder).stat()
     return f"{info.st_dev}-{info.st_ino}"
+
+
+COMMON = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+NAMES = ("--name-only", "--no-renames", "-z")
 
 
 def trees(root):
@@ -78,12 +86,12 @@ class Projects:
             return [dict(p) for p in db.execute("SELECT * FROM projects")]
 
     def archive(self, name, archived):
+        p = next((p for p in self.list() if p["name"] == name), None)
+        if not p:
+            raise Refused("Unknown project")
+        checkouts = trees(p["root"]) if archived else []
         with self.c.transaction() as db:
-            p = db.execute("SELECT * FROM projects WHERE name=?", (name,)).fetchone()
-            if not p:
-                raise Refused("Unknown project")
             if archived:
-                checkouts = trees(p["root"])
                 if any(
                     Path(r[0]) in checkouts
                     for r in db.execute("SELECT root FROM requests")
@@ -143,8 +151,8 @@ class Projects:
             base = git(tree, "merge-base", main, "HEAD")
             files = set()
             for args in [
-                ("diff", base, "--name-only", "--no-renames", "-z"),
-                ("diff", "--cached", base, "--name-only", "--no-renames", "-z"),
+                ("diff", base, *NAMES),
+                ("diff", "--cached", base, *NAMES),
                 ("ls-files", "--others", "--exclude-standard", "-z"),
             ]:
                 files.update(
@@ -167,99 +175,124 @@ class Projects:
             if not group:
                 raise Refused(f"No matching files for {path}")
             files.update(group)
-        with self.c.transaction() as db:
+        if action == "staged":
+            staged, differs = (
+                set(git(root, "diff", "--cached", *ref, *NAMES).split("\0"))
+                for ref in ([], [main])
+            )
+            # Main's own version arrives when integrating main. It is not this worktree's edit.
+            files = {n for n in staged & differs if matches(n)}
+            if not files:
+                return {}
+        # One asset change at a time. Git can take seconds, so it runs outside the database lock.
+        with self.lock():
             checkouts = trees(root)
             identities = {t: generation(t) for t in checkouts}
-            changes = {t: changed(t) for t in checkouts}
-            for row in db.execute(
-                "SELECT * FROM assets WHERE project=?", (project,)
-            ).fetchall():
-                tree = Path(row["owner"])
-                if tree not in changes:
-                    continue
-                if row["generation"] != identities[tree]:
-                    raise Refused(
-                        f"Asset owner changed or is unverified: {tree}. Reconcile the claim before continuing"
-                    )
-                key = (project, row["file"])
-                if row["file"].lower() in changes[tree]:
-                    db.execute(
-                        "UPDATE assets SET used=1 WHERE project=? AND file=?", key
-                    )
-                elif row["base"] is None:
-                    # Offline snapshot. Keep the claim until the owner explicitly releases it.
-                    continue
-                elif row["used"] or row["base"] != git(
-                    root, "ls-tree", main, "--", row["file"]
-                ):
-                    db.execute("DELETE FROM assets WHERE project=? AND file=?", key)
-
-            def claims():
-                return {
-                    r["file"].lower(): r["owner"]
-                    for r in db.execute(
-                        "SELECT * FROM assets WHERE project=?", (project,)
-                    )
-                }
-
-            held = claims()
-            if action == "staged":
-                files = {
-                    n
-                    for n in git(
-                        root,
-                        "diff",
-                        "--cached",
-                        "--name-only",
-                        "--no-renames",
-                        "-z",
-                    ).split("\0")
-                    if matches(n)
-                }
+            with ThreadPoolExecutor(8) as pool:
+                changes = dict(zip(checkouts, pool.map(changed, checkouts)))
+            tracked = {
+                line.split("\t", 1)[1]: line
+                for line in git(root, "ls-tree", "-r", "-z", main).split("\0")
+                if matches(line)
+            }
             if action == "merge":
                 files = changes[root]
-            for file in files:
-                owner = held.get(file.lower())
-                if action == "claim":
-                    if (owner and Path(owner) != root) or any(
-                        t != root and file.lower() in changes[t] for t in changes
-                    ):
-                        raise Refused(f"{file} is held or changed elsewhere")
-                    db.execute(
-                        "INSERT OR IGNORE INTO assets VALUES(?,?,?,?,?,?)",
-                        (
-                            project,
-                            file,
-                            str(root),
-                            int(file.lower() in changes[root]),
-                            git(root, "ls-tree", main, "--", file),
-                            identities[root],
-                        ),
-                    )
-                elif not owner or Path(owner) != root:
-                    raise Refused(f"Claim {file} here first")
-                elif action == "release" and file.lower() not in changes[root]:
-                    db.execute(
-                        "DELETE FROM assets WHERE project=? AND file=?", (project, file)
-                    )
             if any(generation(t) != identity for t, identity in identities.items()):
                 raise Refused("Worktree changed during asset check")
-            return claims()
+            with self.c.transaction() as db:
+                return self.settle(
+                    db, project, root, action, files, identities, changes, tracked
+                )
+
+    @contextmanager
+    def lock(self):
+        db = sqlite3.connect(str(self.c.database) + ".assets", timeout=600)
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                yield
+        finally:
+            db.close()
+
+    def settle(self, db, project, root, action, files, identities, changes, tracked):
+        """Update claims from what Git reported, then apply one action."""
+
+        def object_id(line):
+            return line.split("\t")[0]
+
+        for row in db.execute(
+            "SELECT * FROM assets WHERE project=?", (project,)
+        ).fetchall():
+            tree = Path(row["owner"])
+            if tree not in changes:
+                if not tree.exists():  # Deleted outside Tossup, with its files.
+                    db.execute(
+                        "DELETE FROM assets WHERE project=? AND file=?",
+                        (project, row["file"]),
+                    )
+                continue
+            if row["generation"] != identities[tree]:
+                raise Refused(
+                    f"Asset owner changed or is unverified: {tree}. Reconcile the claim before continuing"
+                )
+            key = (project, row["file"])
+            if row["file"].lower() in changes[tree]:
+                db.execute("UPDATE assets SET used=1 WHERE project=? AND file=?", key)
+            elif row["base"] is None:
+                # Offline snapshot. Keep the claim until the owner explicitly releases it.
+                continue
+            elif row["used"] or object_id(row["base"]) != object_id(
+                tracked.get(row["file"], "")
+            ):
+                db.execute("DELETE FROM assets WHERE project=? AND file=?", key)
+
+        def claims():
+            return {
+                r["file"].lower(): r["owner"]
+                for r in db.execute("SELECT * FROM assets WHERE project=?", (project,))
+            }
+
+        held = claims()
+        for file in files:
+            owner = held.get(file.lower())
+            if action == "claim":
+                if (owner and Path(owner) != root) or any(
+                    t != root and file.lower() in changes[t] for t in changes
+                ):
+                    raise Refused(f"{file} is held or changed elsewhere")
+                db.execute(
+                    "INSERT OR IGNORE INTO assets VALUES(?,?,?,?,?,?)",
+                    (
+                        project,
+                        file,
+                        str(root),
+                        int(file.lower() in changes[root]),
+                        tracked.get(file, ""),
+                        identities[root],
+                    ),
+                )
+            elif not owner or Path(owner) != root:
+                raise Refused(f"Claim {file} here first")
+            elif action == "release" and file.lower() not in changes[root]:
+                db.execute(
+                    "DELETE FROM assets WHERE project=? AND file=?", (project, file)
+                )
+        return claims()
 
 
-def asset_tools(api, c, root):
+def asset_tools(api, c, who):
     projects = Projects(c)
 
     @api.tool()
     def checkout(paths: list[str]) -> dict:
         """Claim files or folders as one batch for this worktree."""
-        return projects.assets(root, "claim", paths)
+        return projects.assets(who()[1], "claim", paths)
 
     @api.tool()
     def release_assets(paths: list[str]) -> dict:
         """Return unchanged claims. Changes stay claimed until integrated or undone."""
-        return projects.assets(root, "release", paths)
+        return projects.assets(who()[1], "release", paths)
 
     @api.tool()
     def claims() -> dict:
-        return projects.assets(root, "list")
+        return projects.assets(who()[1], "list")

@@ -1,6 +1,17 @@
-import pytest
+import asyncio
+import json
+import subprocess
+import sys
+import uuid
+from pathlib import Path
 
-from tossup.cli import Coordinator, Refused, hook
+import pytest
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.shared.memory import create_connected_server_and_client_session
+
+from tossup.cli import Coordinator, Refused, antigravity, guard, hook, load, server
+from tossup.projects import Projects, git
+from tossup.workers import hooks
 
 
 def test_hook(tmp_path):
@@ -24,3 +35,145 @@ def test_hook(tmp_path):
         c.release("one")
     hook(c, dict(e, hook_event_name="PostToolUse"), "one")
     c.release("one")
+
+
+def test_session_without_wrapper(project):
+    """A desktop client has no session key. Its hook names the caller of each tool."""
+    p, root = project
+    c = p.c
+    tree = root.parent / "work"
+    git(root, "worktree", "add", "-b", "work", str(tree))
+    (tree / "Source").mkdir()
+    api = server(c)
+
+    def call(session, tool, folder, sent, **args):
+        number = str(uuid.uuid4())
+        event = dict(session_id=session, tool_use_id=number, cwd=str(folder))
+        event["tool_name"] = "mcp__tossup__" + tool
+        hook(c, dict(event, hook_event_name="PreToolUse"))
+        return use(api, tool, {sent: number}, **args)
+
+    def native(session, folder, event="PreToolUse"):
+        e = dict(session_id=session, tool_use_id="n", cwd=str(folder))
+        hook(c, dict(e, tool_name="mcp__app__new_tool", hook_event_name=event))
+
+    claude, codex = "claudecode/toolUseId", "callId"
+    target = {"device": ""}
+    with pytest.raises(Refused):
+        native("one", tree)
+    assert "owned" in call("one", "acquire", tree / "Source", claude, targets=target)
+    assert "queued" in call("two", "acquire", root, codex, targets=target)
+    assert [(r["session"], Path(r["root"])) for r in c.status()] == [
+        ("one", tree),
+        ("two", root),
+    ]
+    native("one", tree / "Source")
+    native("one", tree, "PostToolUse")
+    for session, folder in (("one", root), ("two", root), ("three", tree)):
+        with pytest.raises(Refused):
+            native(session, folder)
+    call("one", "release", tree, claude)
+    assert "owned" in call("two", "wait", root, codex, seconds=0)
+    native("two", root)
+
+
+def test_calls_without_completion(tmp_path):
+    """A denied call and a failed Codex call end without an event."""
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c.acquire("s", tmp_path, {"device": ""})
+
+    def event(name, tool="app__edit", call="", **extra):
+        e = dict(session_id="s", tool_use_id=call, cwd=str(tmp_path), **extra)
+        hook(c, dict(e, tool_name="mcp__" + tool, hook_event_name=name))
+
+    def active():
+        return c.status()[0]["active"]
+
+    event("PreToolUse", call="1")
+    event("PostToolUseFailure", call="1")
+    assert not active()
+    event("PreToolUse", call="2")
+    event("PreToolUse", call="3", agent_id="helper")
+    event("PreToolUse", "tossup__approve", "4")
+    assert active() == 2
+    event("PreToolUse", "tossup__release", "5")
+    assert active() == 1
+    with pytest.raises(Refused, match="Outstanding"):
+        c.release("s")
+    event("SubagentStop", agent_id="helper")
+    c.release("s")
+
+
+def test_shell_rules():
+    rule = dict(pattern=r"Editor\.exe", message="Use the tool", unless=r"tasklist\b.*")
+    settings = dict(servers={}, shell_deny=[rule])
+    for command in ("start editor.exe", ["start", "Editor.exe"]):
+        assert guard(settings, dict(tool_input=dict(command=command))) == "Use the tool"
+    assert guard(settings, dict(tool_input=dict(cmd="Editor.exe")))
+    assert not guard(
+        settings, dict(tool_input=dict(command="tasklist | find 'Editor.exe'"))
+    )
+    assert not guard(settings, dict(tool_input=dict(command="git status")))
+    assert len(hooks("claude", settings, "home")["PreToolUse"]) == 2
+    assert len(hooks("claude", dict(servers={}), "home")["PreToolUse"]) == 1
+
+
+def test_antigravity_answers():
+    rule = dict(pattern="Editor", message="Use the tool")
+    settings = dict(servers={"Blender": "blender"}, shell_deny=[rule])
+
+    def ask(name, **args):
+        call = dict(toolCall=dict(name=name, args=args))
+        return antigravity(settings, call)["decision"]
+
+    assert ask("run_command", CommandLine="git status") == "allow"
+    assert ask("run_command", CommandLine="Editor.exe") == "deny"
+    assert ask("run_command") == "deny"
+    assert ask("call_mcp_tool", ServerName="blender", ToolName="x") == "deny"
+    assert ask("mcp__Blender__x") == "deny"
+    assert ask("call_mcp_tool", ServerName="other", ToolName="x") == "allow"
+    assert antigravity(settings, dict(toolCall=None))["decision"] == "deny"
+
+
+def test_shell_rules_only_cover_projects(tmp_path, project):
+    p, root = project
+    home = root.parent
+    rule = dict(pattern="Editor", message="Use the tool")
+    (home / "settings.json").write_text(json.dumps(dict(servers={}, shell_deny=[rule])))
+    load(home)
+
+    def run(folder):
+        event = dict(hook_event_name="PreToolUse", tool_name="Bash", cwd=str(folder))
+        event["tool_input"] = dict(command="Editor.exe")
+        return subprocess.run(
+            [sys.executable, "-m", "tossup.cli", "hook", str(home)],
+            input=json.dumps(event),
+            capture_output=True,
+            text=True,
+        )
+
+    Projects(load(home)).register("other", root)
+    outside = home / "outside"
+    outside.mkdir()
+    assert run(root).returncode == 2 and "Use the tool" in run(root).stderr
+    assert run(outside).returncode == 0
+
+
+def test_unreported_call_is_refused(tmp_path):
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    for sent in ({}, {"callId": "unknown"}):
+        with pytest.raises(ToolError, match="hook"):
+            use(server(c), "acquire", sent, targets={"device": ""})
+    assert not c.status()
+
+
+def use(api, tool, sent, **args):
+    async def run():
+        async with create_connected_server_and_client_session(api) as client:
+            return await client.call_tool(tool, args, meta=sent)
+
+    result = asyncio.run(run())
+    text = "".join(getattr(x, "text", "") for x in result.content)
+    if result.isError:
+        raise ToolError(text)
+    return text

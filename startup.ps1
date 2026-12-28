@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $HomePath = (Resolve-Path -LiteralPath $ProfilePath).Path
 $Python = (Resolve-Path -LiteralPath "$PSScriptRoot\.venv\Scripts\pythonw.exe").Path
-$LinkPath = Join-Path (Resolve-Path -LiteralPath $Folder).Path 'Tossup Fresh.lnk'
+$LinkPath = Join-Path (Resolve-Path -LiteralPath $Folder).Path 'Tossup.lnk'
 $Arguments = "-m tossup.cli desktop `"$HomePath`""
 $Shell = New-Object -ComObject WScript.Shell
 $Shortcut = $Shell.CreateShortcut($LinkPath)

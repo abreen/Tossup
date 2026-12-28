@@ -2,13 +2,18 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
+import psutil
+
+from .cli import SHELLS
 from .core import Refused
+from .projects import COMMON, git
 
 
 def interpreter():
@@ -19,22 +24,32 @@ def interpreter():
     )
 
 
-def hooks(client):
-    command = f'"{interpreter()}" -m tossup.cli hook'
+def hooks(client, settings, home):
+    command = f'"{interpreter()}" -m tossup.cli hook "{home}"'
     if client == "codex" and os.name == "nt":
         command = "& " + command
     events = ["PreToolUse", "PostToolUse"]
     if client == "claude":
         events.append("PostToolUseFailure")
-    return {
-        k: [
-            dict(
-                matcher="^mcp__",
-                hooks=[dict(type="command", command=command, timeout=60)],
-            )
-        ]
-        for k in events
-    }
+    names = "|".join(map(re.escape, sorted({"tossup", *settings["servers"]})))
+    run = [dict(type="command", command=command, timeout=60)]
+    result = {k: [dict(matcher=f"^mcp__({names})__", hooks=run)] for k in events}
+    if settings.get("shell_deny"):
+        shells = f"^({'|'.join(SHELLS)})$"
+        result["PreToolUse"].append(dict(matcher=shells, hooks=run))
+    # Codex allows a session end hook three seconds. The release continues without it.
+    end = dict(run[0], timeout=3) if client == "codex" else run[0]
+    result["SessionEnd"] = [dict(hooks=[end])]
+    result["SubagentStop"] = [dict(hooks=run)]
+    return result
+
+
+def draft_tool(api, board, who):
+    @api.tool()
+    def draft_task(title: str, brief: str, model: str = "") -> int:
+        return board.add(
+            board.projects.find(who()[1])["name"], title, brief, model, "agent"
+        )
 
 
 def worker_tools(api, board, key, root):
@@ -42,12 +57,6 @@ def worker_tools(api, board, key, root):
         for t in board.tasks():
             if t["run"] == key and t["tree"] == str(root):
                 return t
-
-    @api.tool()
-    def draft_task(title: str, brief: str, model: str = "") -> int:
-        return board.add(
-            board.projects.find(root)["name"], title, brief, model, "agent"
-        )
 
     if not current():
         return
@@ -118,29 +127,81 @@ def toml(value):
     return json.dumps(value)
 
 
-def connections(settings, agent):
+def native_servers(settings, agent, home):
     servers = {name: dict(cfg) for name, cfg in settings.get("native", {}).items()}
     if set(servers) - settings["servers"].keys():
         raise Refused("Map native servers before use")
-    servers["tossup"] = dict(command=interpreter(), args=["-m", "tossup.cli", "mcp"])
+    servers["tossup"] = dict(
+        command=interpreter(), args=["-m", "tossup.cli", "mcp", str(home)]
+    )
     if agent == "claude":
         for cfg in servers.values():
             if "url" in cfg:
                 cfg.setdefault("type", "http")
+    elif agent == "codex":
+        for cfg in servers.values():  # Opening an application can include a build.
+            cfg.setdefault("tool_timeout_sec", 3600)
+    else:
+        raise Refused("Unknown client")
+    return servers
+
+
+def client_config(settings, agent, home):
+    """Entries for a client's own configuration, covering sessions Tossup does not start."""
+    servers = native_servers(settings, agent, home)
+    if agent == "claude":
+        return json.dumps(
+            dict(hooks=hooks(agent, settings, home), mcpServers=servers), indent=2
+        )
+    lines = ["[hooks]"]
+    lines += [f"{k} = {toml(v)}" for k, v in hooks(agent, settings, home).items()]
+    for name, cfg in servers.items():
+        lines += ["", f"[mcp_servers.{name}]"]
+        lines += [f"{k} = {toml(v)}" for k, v in cfg.items()]
+    return "\n".join(lines)
+
+
+def connections(settings, agent, home):
+    servers = native_servers(settings, agent, home)
+    if agent == "claude":
         return [
             "--settings",
-            json.dumps(dict(hooks=hooks(agent))),
+            json.dumps(dict(hooks=hooks(agent, settings, home))),
             "--mcp-config",
             json.dumps(dict(mcpServers=servers)),
         ]
-    if agent != "codex":
-        raise Refused("Unknown client")
     servers["tossup"]["env_vars"] = ["TOSSUP_HOME", "TOSSUP_ROOT", "TOSSUP_SESSION"]
     flags = []
-    for section, items in [("hooks", hooks(agent)), ("mcp_servers", servers)]:
+    for section, items in [
+        ("hooks", hooks(agent, settings, home)),
+        ("mcp_servers", servers),
+    ]:
         for k, v in items.items():
             flags.extend(["-c", f"{section}.{k}={toml(v)}"])
     return flags
+
+
+def kill(process, apps=()):
+    """Stop a client and its children, except applications its Tossup server opened."""
+    keep = {p.pid for app in apps if hasattr(app, "process") and (p := app.process())}
+    family = []
+
+    def collect(p):
+        if p.pid not in keep:
+            for child in p.children():
+                collect(child)
+            family.append(p)
+
+    try:
+        collect(psutil.Process(process.pid))
+    except psutil.NoSuchProcess:
+        pass
+    for p in family:
+        try:
+            p.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(family, 10)
 
 
 class Factory:
@@ -161,7 +222,7 @@ class Factory:
         if task in self.active:
             self.cancelled.add(task)
             if p := self.running.get(task):
-                p.terminate()
+                kill(p, self.board.c.apps.values())
             with self.board.c.transaction() as db:
                 db.execute(
                     "UPDATE permissions SET decision='deny',reason='Stopped' WHERE task=? AND decision IS NULL",
@@ -193,16 +254,21 @@ class Factory:
                 "Work only on the task branch. Use Tossup for reservations. Commit, release and call task_finish for review, or task_ask and stop. Never merge or push.\n"
                 + "\n".join([t["title"], t["brief"], *history])
             )
-            path = self.settings.get("factory_prompt")
-            if path:
-                prompt = Path(path).read_text() + "\n" + prompt
+            path = tree / self.settings.get("factory_prompt", "")
+            if path.is_file():  # Relative to the worktree, so each project has its own.
+                prompt = path.read_text("utf8") + "\n" + prompt
             env = dict(
                 os.environ,
                 TOSSUP_ROOT=str(tree),
                 TOSSUP_SESSION=run,
                 TOSSUP_HOME=str(Path(self.board.c.database).parent),
             )
-            flags = connections(self.settings, agent) if agent != "antigravity" else []
+            flags = (
+                connections(self.settings, agent, env["TOSSUP_HOME"])
+                if agent != "antigravity"
+                else []
+            )
+            shared = ["tossup", *self.settings.get("native", {})]
             if agent == "claude":
                 args = [
                     cfg.get("exe", "claude"),
@@ -212,10 +278,15 @@ class Factory:
                     "--output-format",
                     "stream-json",
                     "--verbose",
+                    # Reservations guard these servers. Anything auto mode declines asks the board.
+                    "--permission-mode",
+                    "auto",
                     "--permission-prompt-tool",
                     "mcp__tossup__approve",
                     "--allowedTools",
-                    "mcp__tossup__task_*",
+                    ",".join(f"mcp__{name}" for name in shared),
+                    "--disallowedTools",
+                    "mcp__tossup__approve",
                 ]
                 for flag, value in [
                     ("--resume", t["conversation"]),
@@ -227,6 +298,9 @@ class Factory:
             elif agent == "codex":
                 args = [cfg.get("exe", "codex"), "app-server"]
                 args.extend(flags)
+                for name in shared:
+                    key = f"mcp_servers.{name}.default_tools_approval_mode"
+                    args.extend(["-c", f"{key}={toml('approve')}"])
             elif agent == "antigravity":
                 args = [cfg.get("exe", "agy"), "acp"]
                 env["TOSSUP_CODE_ONLY"] = "1"
@@ -242,6 +316,7 @@ class Factory:
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=log,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     text=True,
                     encoding="utf8",
                     errors="replace",
@@ -264,13 +339,16 @@ class Factory:
                         raise Refused("Client exited with an error")
                 finally:
                     self.running.pop(t["id"], None)
-                    if p.poll() is None:
-                        p.terminate()
+                    kill(p, self.board.c.apps.values())
+                    self.board.c.settle(run)
+        except Exception as exc:
+            error = str(exc)
+        try:
             for request in self.board.c.status():
                 if request["session"] == run:
                     self.board.c.release(run)
         except Exception as exc:
-            error = str(exc)
+            error = f"{error} Release failed: {exc}".strip()
         if tree is not None:
             for app in self.board.c.apps.values():
                 if hasattr(app, "recordings"):
@@ -396,15 +474,16 @@ class Factory:
                     send(method="initialized")
                     send(id=2, method="hooks/list", params=dict(cwds=[t["tree"]]))
                 if i == 2:
+                    home = Path(self.board.c.database).parent
+                    expected = hooks("codex", self.settings, home)["PreToolUse"][0]
                     trusted = {
                         h.get("eventName")
                         for row in result["data"]
                         for h in row["hooks"]
                         if h.get("enabled")
                         and h.get("trustStatus") in ("trusted", "managed")
-                        and h.get("command")
-                        == hooks("codex")["PreToolUse"][0]["hooks"][0]["command"]
-                        and h.get("matcher") == "^mcp__"
+                        and h.get("command") == expected["hooks"][0]["command"]
+                        and h.get("matcher") == expected["matcher"]
                         and not h.get("async")
                     }
                     if not {"preToolUse", "postToolUse"} <= trusted:
@@ -434,6 +513,15 @@ class Factory:
                         params=dict(
                             threadId=thread,
                             input=[dict(type="text", text=prompt)],
+                            # Committing in a linked worktree writes to both Git folders.
+                            sandboxPolicy=dict(
+                                type="workspaceWrite",
+                                writableRoots=[
+                                    git(t["tree"], *COMMON),
+                                    git(t["tree"], "rev-parse", "--absolute-git-dir"),
+                                ],
+                                networkAccess=False,
+                            ),
                             effort=cfg.get("effort"),
                         ),
                     )

@@ -1,5 +1,6 @@
 import json
 import sys
+import time
 
 import pytest
 
@@ -27,6 +28,70 @@ def test_checkout(project):
         p.find(other)
     p.archive("lab", False)
     assert p.find(other)["name"] == "lab"
+
+
+def test_slow_git_leaves_the_database_free(project, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from tossup import projects
+
+    p, root = project
+    entered, resume = Event(), Event()
+    real = projects.git
+
+    def slow(tree, *args):
+        if "--others" in args:
+            entered.set()
+            assert resume.wait(10)
+        return real(tree, *args)
+
+    monkeypatch.setattr(projects, "git", slow)
+    p.c.acquire("agent", root, {"device": ""})
+    p.c.begin("agent", "app", "1", root)
+    with ThreadPoolExecutor() as pool:
+        pending = [pool.submit(p.assets, root, "claim", [f"{n}.bin"]) for n in "ab"]
+        assert entered.wait(5)
+        started = time.monotonic()
+        p.c.finish("agent", "app", "1")
+        assert time.monotonic() - started < 2
+        resume.set()
+        for job in pending:
+            job.result(10)
+    assert set(p.assets(root, "list")) == {"a.bin", "b.bin"}
+
+
+def test_deleted_worktree_frees_its_claims(project):
+    p, root = project
+    tree = root.parent / "work"
+    git(root, "worktree", "add", "-b", "work", str(tree))
+    p.assets(tree, "claim", ["one.bin"])
+    with pytest.raises(Refused, match="held"):
+        p.assets(root, "claim", ["one.bin"])
+    git(root, "worktree", "remove", str(tree))
+    p.assets(root, "claim", ["one.bin"])
+
+
+def test_integrating_main_keeps_its_assets(project):
+    p, root = project
+    tree = root.parent / "work"
+    git(root, "worktree", "add", "-b", "work", str(tree))
+    (root / "upstream.bin").write_bytes(b"main")
+    (root / "code.txt").write_text("main")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "main")
+    (tree / "code.txt").write_text("branch")
+    git(tree, "add", ".")
+    git(tree, "commit", "-m", "branch")
+    with pytest.raises(Refused):
+        git(tree, "merge", "main")
+    (tree / "code.txt").write_text("both")
+    git(tree, "add", ".")
+    p.assets(tree, "staged")
+    (tree / "upstream.bin").write_bytes(b"edited")
+    git(tree, "add", ".")
+    with pytest.raises(Refused, match="Claim upstream.bin"):
+        p.assets(tree, "staged")
 
 
 def test_staged_hook_in_linked_worktree(project):

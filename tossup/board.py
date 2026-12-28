@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 
 from .core import Refused
-from .projects import Projects, git
+from .projects import COMMON, Projects, git
 
 EVIDENCE = {
     ".jpg",
@@ -222,21 +222,29 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             raise Refused("Worker checkout changed")
         return Path(r["tree"])
 
+    def fence(self, db, tree, task):
+        """Keep everyone out of a worktree while Git replaces or removes it."""
+        if any(Path(r[0]) == tree for r in db.execute("SELECT root FROM requests")):
+            raise Refused("Release this worktree's resources first")
+        ticket = uuid.uuid4().hex
+        db.execute(
+            "INSERT INTO requests VALUES(?,?,'{}','switching',?,?)",
+            ("switch-" + ticket, str(tree), str(task), ticket),
+        )
+        return ticket
+
     def recycle(self, task, prior, branch):
         tree = Path(prior["tree"])
-        ticket = uuid.uuid4().hex
         with self.c.transaction() as db:
             if not db.execute(
                 "SELECT 1 FROM tasks WHERE id=? AND stage='Done' AND tree=?",
                 (prior["id"], str(tree)),
-            ).fetchone() or any(
-                Path(r[0]) == tree for r in db.execute("SELECT root FROM requests")
-            ):
+            ).fetchone():
                 return False
-            db.execute(
-                "INSERT INTO requests VALUES(?,?,'{}','switching',?,?)",
-                ("switch-" + ticket, str(tree), str(task["id"]), ticket),
-            )
+            try:
+                ticket = self.fence(db, tree, task["id"])
+            except Refused:
+                return False
         try:
             if not self.reusable(prior, task["project"]):
                 return False
@@ -321,6 +329,19 @@ CREATE TABLE IF NOT EXISTS usage_windows(
     def end(self, run, error=""):
         with self.c.transaction() as db:
             r = db.execute(
+                "SELECT * FROM tasks WHERE run=? AND run!='' AND report='Review'",
+                (run,),
+            ).fetchone()
+        tip = problem = ""
+        if r:
+            try:
+                if git(r["tree"], "status", "--porcelain"):
+                    raise Refused("Commit outstanding edits")
+                tip = git(r["tree"], "rev-parse", "HEAD")
+            except Exception as e:
+                problem = str(e)
+        with self.c.transaction() as db:
+            r = db.execute(
                 "SELECT * FROM tasks WHERE run=? AND run!=''", (run,)
             ).fetchone()
             if not r:
@@ -328,14 +349,10 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             if db.execute("SELECT 1 FROM requests WHERE session=?", (run,)).fetchone():
                 error = "Inspect unreleased resources. " + error
             stage = "Stuck" if error else r["report"] or "Needs you"
-            tip = ""
-            if stage == "Review":
-                try:
-                    if git(r["tree"], "status", "--porcelain"):
-                        raise Refused("Commit outstanding edits")
-                    tip = git(r["tree"], "rev-parse", "HEAD")
-                except Exception as e:
-                    stage, error = "Stuck", str(e)
+            if stage == "Review" and not tip:
+                stage, error = "Stuck", problem or "Submitted while ending"
+            if stage != "Review":
+                tip = ""
             self.log(db, r["id"], "factory", stage + " " + error)
             db.execute(
                 "UPDATE tasks SET stage=?,run='',tip=? WHERE run=?", (stage, tip, run)
@@ -423,51 +440,53 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 decision + " " + r["request"] + " " + (reason or ""),
             )
 
-    def discard(self, task):
+    def discard(self, task, confirmed=None):
+        """Remove a task and its worktree. The branch and its commits stay.
+        Ignored files are listed first and deleted only when that same list is confirmed."""
         with self.c.transaction() as db:
-            t = self.get(db, task, ["Stuck", "Review", "Backlog"])
-            if (
-                t["run"]
-                or db.execute(
-                    "SELECT 1 FROM requests WHERE root=? COLLATE NOCASE", (t["tree"],)
-                ).fetchone()
-            ):
+            t = self.get(db, task, ["Stuck", "Review", "Backlog", "Done"])
+            if t["run"]:
                 raise Refused("Task still active")
-            if t["tree"]:
-                tree = Path(t["tree"])
-                p = db.execute(
-                    "SELECT root FROM projects WHERE name=?", (t["project"],)
-                ).fetchone()
-                if (
-                    not p
-                    or not t["branch"].startswith(f"task-{task}-")
-                    or git(tree, "branch", "--show-current") != t["branch"]
-                    or git(
-                        tree, "rev-parse", "--path-format=absolute", "--git-common-dir"
-                    )
-                    != git(
-                        p[0], "rev-parse", "--path-format=absolute", "--git-common-dir"
-                    )
-                ):
-                    raise Refused("Task branch or repository changed")
-                for app in self.c.apps.values():
-                    if hasattr(app, "conflicts") and app.conflicts(tree):
-                        raise Refused("Close the application first")
-                if git(
-                    tree, "status", "--porcelain", "--ignored", "--untracked-files=all"
-                ):
-                    raise Refused(
-                        "Commit or move local and ignored files before discarding"
-                    )
-                if any(
-                    Path(row[0]) == tree
-                    for row in db.execute(
-                        "SELECT owner FROM assets WHERE project=?", (t["project"],)
-                    )
-                ):
-                    raise Refused("Release this worktree's asset claims first")
-                git(p[0], "worktree", "remove", str(tree))
-            db.execute("DELETE FROM tasks WHERE id=?", (task,))
+            if not t["tree"]:
+                db.execute("DELETE FROM tasks WHERE id=?", (task,))
+                return
+            tree = Path(t["tree"])
+            p = db.execute(
+                "SELECT root FROM projects WHERE name=?", (t["project"],)
+            ).fetchone()
+            ticket = self.fence(db, tree, task)
+        try:
+            if (
+                not p
+                or not t["branch"].startswith(f"task-{task}-")
+                or git(tree, "branch", "--show-current") != t["branch"]
+                or git(tree, *COMMON) != git(p[0], *COMMON)
+            ):
+                raise Refused("Task branch or repository changed")
+            for app in self.c.apps.values():
+                if hasattr(app, "conflicts") and app.conflicts(tree):
+                    raise Refused("Close the application first")
+            if git(tree, "status", "--porcelain", "--untracked-files=all"):
+                raise Refused("Commit or move open edits before discarding")
+            listed = git(tree, "status", "--porcelain", "--ignored", "-z").split("\0")
+            ignored = sorted(n.removeprefix("!! ") for n in listed if n)
+            if ignored and confirmed != ignored:
+                return ignored
+            git(p[0], "worktree", "remove", str(tree))
+            with self.c.transaction() as db:
+                # The files are gone with their worktree. Only its commits remain.
+                for row in db.execute(
+                    "SELECT file,owner FROM assets WHERE project=?", (t["project"],)
+                ).fetchall():
+                    if Path(row["owner"]) == tree:
+                        db.execute(
+                            "DELETE FROM assets WHERE project=? AND file=?",
+                            (t["project"], row["file"]),
+                        )
+                db.execute("DELETE FROM tasks WHERE id=?", (task,))
+        finally:
+            with self.c.transaction() as db:
+                db.execute("DELETE FROM requests WHERE ticket=?", (ticket,))
 
     def recover(self, session, ticket):
         with self.c.transaction() as db:
@@ -522,8 +541,11 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 or git(tree, "rev-parse", "HEAD") != r["tip"]
             ):
                 raise Refused("Branch changed since review")
-            if git(root, "status", "--porcelain") or git(tree, "status", "--porcelain"):
-                raise Refused("Clean both worktrees")
+            # Git itself refuses to overwrite an untracked file in the main checkout.
+            if git(root, "status", "--porcelain", "--untracked-files=no") or git(
+                tree, "status", "--porcelain"
+            ):
+                raise Refused("Commit or undo the open edits in both worktrees")
             for app in self.c.apps.values():
                 if hasattr(app, "conflicts") and app.conflicts(root, tree):
                     raise Refused("Close applications before merge")
