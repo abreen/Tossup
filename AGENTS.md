@@ -4,6 +4,7 @@ Tossup coordinates access to apps that several coding agents share. Agents use e
 
 - Reservations and unfinished calls live in `tossup/core.py`. The command line, client hooks and MCP server live in `tossup/cli.py`
 - Projects and file claims live in `tossup/projects.py`, tasks and merging in `tossup/board.py`, and the factory in `tossup/workers.py` and `tossup/acp.py`
+- App integrations live in `integrations/`, one file per app. `examples/` has a small one to copy
 - The board's server lives in `tossup/desktop.py` and the tray in `tossup/tray.py`
 - The board's page lives in `web/` and is built into `tossup/board.html`. Do not edit `board.html` by hand
 - Feature documentation lives in `spec/`, the design in `ARCHITECTURE.md`, and the integration interface in `INTEGRATIONS.md`
@@ -25,7 +26,7 @@ Update `SETUP.md` when the steps for users change, and `KNOWN_ISSUES.md` when a 
 - Reuse native capabilities and existing libraries. Solve the current workflow with the smallest understandable change. Remove code when the app already does the work
 - Require a concrete failing workflow before adding infrastructure, configuration or another abstraction
 - Preserve direct native connections, user approvals and normal tool discovery. No duplicate catalogs, per-tool allowlists for ordinary work, mandatory proxies or generic invoke wrappers
-- Keep app-specific code, installation details, private findings and project data out of this repository
+- Keep app-specific code in `integrations/`, never in `tossup/`. Keep installation details, private findings and project data out of this repository
 - Keep reference sources read-only. Work in this folder, in one session, without subagents
 
 ## Testing

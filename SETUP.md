@@ -1,6 +1,6 @@
 # Setup
 
-[Install](#install) · [Share an app](#share-an-app) · [Connect your agents](#connect-your-agents) · [Add a project](#add-a-project) · [Factory](#factory) · [When an app is stuck](#when-an-app-is-stuck) · [Development](#development)
+[Install](#install) · [Share Blender](#share-blender) · [Other apps](#other-apps) · [Take turns](#take-turns) · [Connect your agents](#connect-your-agents) · [Add a project](#add-a-project) · [Factory](#factory) · [When an app is stuck](#when-an-app-is-stuck) · [Development](#development)
 
 ## Install
 
@@ -22,26 +22,88 @@ $tool = (Resolve-Path .\.venv\Scripts\tossup.exe).Path
 
 `& $tool check` tests the setup. To start with Windows, run `.\startup.ps1`. `.\startup.ps1 -Remove` undoes it. For a trial with separate settings, set `TOSSUP_HOME` to another folder.
 
-## Share an app
+## Share Blender
 
-In `settings.json`, map the app's MCP server name to a resource name:
+These examples use a game studio called Acme. Tossup is in `C:\Acme\tossup` and the game is in `C:\Acme\game`. Change the paths to yours.
+
+1. In Blender 5.1 or later, open **Preferences > Get Extensions > Repositories** and add `https://lab.blender.org/`. Install and enable the [MCP add-on](https://www.blender.org/lab/mcp-server/). Leave **Auto Start** on.
+2. Install the Blender MCP server, from this folder:
+
+   ```powershell
+   .\.venv\Scripts\pip install "git+https://projects.blender.org/lab/blender_mcp.git#subdirectory=mcp"
+   ```
+
+3. Put this in `settings.json`:
+
+   ```json
+   {
+     "servers": {"blender": "blender"},
+     "native": {
+       "blender": {"command": "C:/Acme/tossup/.venv/Scripts/blender-mcp.exe"}
+     },
+     "apps": {
+       "blender": {
+         "module": "C:/Acme/tossup/integrations/blender.py",
+         "class": "Blender",
+         "options": {"exe": "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe"}
+       }
+     }
+   }
+   ```
+
+4. Close Blender, run `& $tool check`, and reopen Tossup. Then [connect your agents](#connect-your-agents).
+
+Tossup now opens the right scene for each agent and saves it before the next one. [More about Blender](spec/blender.md).
+
+- `servers` maps each MCP server to the app it controls. Two servers for one app share an app name.
+- `native` is how to start the server. Factory workers need it. Leave it out if your client already has the server and you don't use the factory, or it is registered twice.
+- `apps` is the integration that opens, saves and closes the app. It is optional.
+
+## Other apps
+
+Any app with an MCP server works. Only Blender has an integration so far, so with the others you or the agent open and save the app.
+
+| App | MCP server |
+| --- | --- |
+| Godot | [godot-mcp](https://github.com/Coding-Solo/godot-mcp) |
+| Inkscape | [inkscape_mcp](https://github.com/aravindev/inkscape_mcp) |
+| Minecraft: Java Edition | [minecraft-mcp-server](https://github.com/yuniko-software/minecraft-mcp-server) |
+
+These are separate projects, and we haven't tested them with Tossup. Install one by its own instructions, then add it next to Blender:
 
 ```json
 {
-  "servers": {"device-server": "device"},
-  "native": {"device-server": {"command": "example-server", "args": []}}
+  "servers": {
+    "blender": "blender",
+    "godot": "godot",
+    "inkscape": "inkscape",
+    "minecraft": "minecraft"
+  },
+  "native": {
+    "blender": {"command": "C:/Acme/tossup/.venv/Scripts/blender-mcp.exe"},
+    "godot": {
+      "command": "cmd",
+      "args": ["/c", "npx", "@coding-solo/godot-mcp"],
+      "env": {"GODOT_PATH": "C:/Acme/tools/godot.exe"}
+    },
+    "inkscape": {"command": "uvx", "args": ["inkscape_mcp"]},
+    "minecraft": {
+      "command": "cmd",
+      "args": ["/c", "npx", "-y", "github:yuniko-software/minecraft-mcp-server", "--host", "localhost", "--port", "25565", "--username", "AcmeBot"]
+    }
+  }
 }
 ```
 
-- `servers` is required. Two servers for one app share a resource name.
-- `native` is how to start the server. Factory workers need it. Leave it out if your client already has the server and you don't use the factory, or it is registered twice.
-- `apps` is optional. It lets Tossup open, save and close the app at each handoff. Without it, whoever has the app does that. No Godot or Blender integration is included. See [Integrations](INTEGRATIONS.md).
+Keep the `apps` part from the Blender example. To have Tossup open and save another app too, [write an integration](INTEGRATIONS.md).
 
-Agents then use three Tossup tools:
+## Take turns
+
+Agents use three Tossup tools:
 
 | Tool | What it does |
 | --- | --- |
-| `acquire` | Reserve, such as `{"targets": {"device": ""}}`. List everything needed in one request. A null target keeps an app quiet without using it. |
+| `acquire` | Reserve, such as `{"targets": {"blender": "art/tree.blend"}}`. For an app without an integration, use `""`. List everything needed in one request. A null target keeps an app quiet without using it. |
 | `wait` | Keep waiting in the queue |
 | `release` | Hand over, or leave the queue. An integration saves first. |
 
@@ -77,14 +139,14 @@ Antigravity cannot reserve an app. Its PreToolUse hook can run the same `tossup 
 Choose **Projects > Register** in the tray, or:
 
 ```powershell
-& $tool register NAME PATH .tscn .blend
+& $tool register Acme C:\Acme\game .blend .png
 ```
 
-`PATH` is the main checkout, on the branch you merge into. The extensions are optional. Files with them can be changed in only one worktree at a time, and agents claim them with `checkout`. A claim ends when the file matches the main branch again or its worktree is deleted.
+The folder is the main checkout, on the branch you merge into. The extensions are optional. Files with them can be changed in only one worktree at a time, and agents claim them with `checkout`. A claim ends when the file matches the main branch again or its worktree is deleted.
 
 To block commits of unclaimed files, run `tossup staged` from a Git pre-commit hook. Setup installs no hooks.
 
-`archive NAME` and `restore NAME` pause and resume a project.
+`& $tool archive Acme` and `& $tool restore Acme` pause and resume a project.
 
 ## Factory
 
