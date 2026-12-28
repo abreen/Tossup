@@ -1,6 +1,10 @@
+import json
+import sys
+
 import pytest
 
-from tossup.projects import Refused, git
+from tossup.cli import load
+from tossup.projects import Projects, Refused, git
 
 
 def test_checkout(project):
@@ -26,20 +30,14 @@ def test_checkout(project):
 
 
 def test_staged_hook_in_linked_worktree(project):
-    import sys
-
-    p, root = project
+    _, root = project
     linked = root.parent / "checkout"
     git(root, "worktree", "add", "-b", "work", str(linked))
-    import json
-
-    import pytest
-
+    (root / "upstream.bin").write_bytes(b"other session")
+    git(root, "add", "upstream.bin")
+    git(root, "commit", "-m", "main advanced")
     settings = root.parent / "settings.json"
     settings.write_text(json.dumps({"servers": {"app": "device"}}))
-    from tossup.cli import load
-    from tossup.projects import Projects
-
     local = Projects(load(root.parent))
     local.register("lab", root, [".bin"])
     hooks = root.parent / "empty"
@@ -50,6 +48,9 @@ def test_staged_hook_in_linked_worktree(project):
         newline="\n",
     )
     script.chmod(0o755)
+    (linked / "code.txt").write_text("unrelated change")
+    git(linked, "add", "code.txt")
+    git(linked, "commit", "-m", "work on older branch")
     (linked / "one.bin").write_bytes(b"one")
     git(linked, "add", "one.bin")
     with pytest.raises(Refused, match="Claim one.bin"):

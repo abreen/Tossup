@@ -193,7 +193,6 @@ class Projects:
                         root,
                         "diff",
                         "--cached",
-                        main,
                         "--name-only",
                         "--no-renames",
                         "-z",
