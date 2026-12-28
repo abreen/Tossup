@@ -15,6 +15,8 @@
 
 Tossup coordinates local applications across Git worktrees. A SQLite file in one operator profile holds reservations, unfinished calls, projects, asset claims, worker approvals and the board. Each client talks directly to the application's MCP server. The desktop provides the tray, browser board and factory. Interactive reservations also work when the desktop is closed.
 
+> **Early release, Windows only.** Sharing applications between Claude Code and Codex sessions is the tested part. Factory workers and Antigravity support are experimental. Settings and behavior may still change.
+
 ## Windows quick start
 
 Use Python 3.12 or later and Git. Run this once in PowerShell from this checkout.
@@ -49,11 +51,13 @@ Map the exact MCP server name to a resource under `servers`, such as `"servers":
 
 Ask the client to call Tossup's `acquire` with `{"targets":{"device":""}}`, use the native server, then call `release`. Specify multiple targets together. A null target reserves a quiet companion without authorizing native use. For a queue entry call `wait` again or cancel with `release`. Change a resource set by releasing it first. The server keeps queued requests until cancellation. Select a queued session under **Reservations** in the tray to cancel an abandoned request.
 
-Antigravity's PreToolUse hook can run the same `tossup hook` command, which keeps it out of shared applications.
+Antigravity support is experimental and has only been tested with simulated events. Its PreToolUse hook can run the same `tossup hook` command, which is meant to keep it out of shared applications.
 
 Every admitted call has a completion record. Clients report no completion for some failed or denied calls, so an agent's next Tossup call or the end of its turn settles that turn's earlier ones. Interrupting a turn during a native call leaves the call open, because the application may still be working. So does rejecting a call in Claude in a way that stops the turn. Native calls are refused when the client sends no turn ID, because an interruption could not be tracked. Claude sends none until the first message after it starts or resumes, so send one and try again. An older client may need an update. Release is then refused until you use Recover. The session's next Tossup or application call, or the end of its next turn, makes the tray status show that Recover is needed. An ordinary refusal, such as a failed build or an unsaved document, leaves the reservation as it was. Only an uncertain result blocks reuse. Check the actual process, active commands, document and disk state before using Recover. Save any edits manually first. Recover clears the reservation and operation records. Elapsed time never proves a call finished.
 
-## Factory
+## Factory (experimental)
+
+Workers have been tested with the installed clients and scripted model replies, not yet on real tasks. Start with one worker on a project you can afford to lose, and review everything before merging.
 
 The factory starts paused. Set `running`, per-project `pool`, the reported usage threshold `usage` in percent, `default_model` and `models` in settings. A model entry can look like `"local-choice":{"agent":"codex","model":"MODEL_ID","effort":"medium","enabled":false}`. Enable only authorized accounts. The tray shows each reported usage window separately. When one reaches the threshold or reports a refusal, new work for that provider waits for a lower reading or the reported reset time. Reports without a reset time are ignored. Usage gating depends on client reports and does not guarantee a spending cap. Resuming the factory with enabled models can spend money.
 
