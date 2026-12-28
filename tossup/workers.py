@@ -175,6 +175,7 @@ class Factory:
     def work(self, t):
         error = ""
         run = t["run"]
+        tree = None
         try:
             tree = self.board.prepare(t)
             started = time.time()
@@ -206,7 +207,6 @@ class Factory:
                 args = [
                     cfg.get("exe", "claude"),
                     "-p",
-                    prompt,
                     "--strict-mcp-config",
                     *flags,
                     "--output-format",
@@ -257,7 +257,8 @@ class Factory:
 
                         converse(self, p, t, cfg, prompt, env)
                     else:
-                        p.stdin.close()
+                        with p.stdin:
+                            p.stdin.write(prompt)
                         self.claude(p, t)
                     if p.wait(timeout=20):
                         raise Refused("Client exited with an error")
@@ -265,15 +266,21 @@ class Factory:
                     self.running.pop(t["id"], None)
                     if p.poll() is None:
                         p.terminate()
-            for app in self.board.c.apps.values():
-                if hasattr(app, "recordings"):
-                    for video in app.recordings(tree, started):
-                        self.board.attach(t["id"], tree, video["video"], video["marks"])
             for request in self.board.c.status():
                 if request["session"] == run:
                     self.board.c.release(run)
         except Exception as exc:
             error = str(exc)
+        if tree is not None:
+            for app in self.board.c.apps.values():
+                if hasattr(app, "recordings"):
+                    try:
+                        for video in app.recordings(tree, started):
+                            self.board.attach(
+                                t["id"], tree, video["video"], video["marks"]
+                            )
+                    except Exception as exc:
+                        error = f"{error} Recording collection failed: {exc}".strip()
         self.board.end(run, error)
         self.active.discard(t["id"])
         self.cancelled.discard(t["id"])
