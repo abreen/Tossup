@@ -192,5 +192,7 @@ def desktop(home, c, settings):
             raise Refused("Board port unavailable")
         time.sleep(0.1)
     threading.Thread(target=pump, daemon=True).start()
+    if settings.get("open_board"):
+        show()
     icon.run()
     thread.join(5)
