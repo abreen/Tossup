@@ -49,6 +49,22 @@ def test_flow(project):
     assert not tree.exists()
 
 
+def test_order_and_edit(project):
+    p, root = project
+    b = Board(p.c)
+    ids = [b.add("lab", str(n)) for n in range(4)]
+    b.change(ids[3], "Place", index=1)
+    assert [t["title"] for t in b.tasks()] == ["0", "3", "1", "2"]
+    b.change(ids[2], "Ready")
+    b.change(ids[3], "Ready", index=0)
+    b.change(ids[1], "Edit", title="updated", project="lab")
+    assert [t["title"] for t in b.tasks() if t["stage"] == "Ready"] == ["3", "2"]
+    assert [t["title"] for t in b.tasks() if t["stage"] == "Backlog"] == [
+        "0",
+        "updated",
+    ]
+
+
 def test_permissions(project):
     from concurrent.futures import ThreadPoolExecutor
 

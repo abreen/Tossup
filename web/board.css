@@ -1,0 +1,473 @@
+/* The board's look, after Tada's (abreen.io/Tada): its colours, type, borders and controls. */
+
+:root {
+  --theme-color: #009c9f;
+  --theme-color-text: #007577;
+  --fg-color: hsl(190 30% 8%);
+  --fg2-color: hsl(190 8% 45%);
+  --bg-color: hsl(190 65% 97%);
+  --bg2-color: hsl(190 55% 92%);
+  --card-color: #fff;
+  --bad-color: hsl(0 70% 42%);
+  --amber-color: hsl(40 95% 52%);
+  --border-radius: 12px;
+  --control-border-width: 2px;
+  --gap: 12px;
+  --box-shadow: 0 2px 9px hsl(190 85% 10% / 25%);
+  --card-shadow: 0 1px 3px hsl(190 85% 10% / 14%);
+  --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --mono: "Google Sans Code", Consolas, "Cascadia Mono", monospace;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --theme-color: #01ced1;
+    --theme-color-text: #01ced1;
+    --fg-color: hsl(190 40% 92%);
+    --fg2-color: hsl(190 10% 60%);
+    --bg-color: hsl(190 35% 5%);
+    --bg2-color: hsl(190 30% 10%);
+    --card-color: hsl(190 25% 15%);
+    --bad-color: hsl(0 80% 68%);
+    --box-shadow: 0 2px 9px hsl(190 85% 2% / 60%);
+    --card-shadow: 0 1px 3px hsl(190 85% 2% / 50%);
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--fg-color);
+  background: var(--bg-color);
+}
+
+h2 { margin: 0; font-size: 1.1875rem; font-weight: 700; }
+
+.grow { flex: 1; }
+
+button {
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--fg-color);
+  background: var(--bg-color);
+  border: var(--control-border-width) solid var(--fg2-color);
+  border-radius: var(--border-radius);
+  padding: 0.25em 0.66em;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: var(--bg2-color); }
+button:active:not(:disabled) { background: var(--fg-color); color: var(--bg-color); }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { border-color: var(--theme-color); color: var(--theme-color-text); }
+button.danger { border-color: var(--bad-color); color: var(--bad-color); }
+
+:focus-visible { outline: 2px solid var(--theme-color); outline-offset: 2px; }
+
+input[type="text"], textarea {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  font: inherit;
+  font-size: max(12pt, 1rem);
+  color: var(--fg-color);
+  background: var(--bg-color);
+  border: var(--control-border-width) solid var(--fg2-color);
+  border-radius: var(--border-radius);
+  padding: 4px 10px;
+}
+select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  font: inherit;
+  font-size: 0.875rem;
+  color: var(--fg-color);
+  background: var(--bg-color);
+  border: var(--control-border-width) solid var(--fg2-color);
+  border-radius: var(--border-radius);
+  padding: 4px 8px;
+}
+select:focus { outline: 2px solid var(--theme-color); outline-offset: 1px; border-color: var(--fg-color); }
+#project-filter { flex: none; width: auto; margin: 0; padding: 1px 6px; font-size: 0.75rem; font-weight: 600; color: var(--fg2-color); }
+#project-filter[hidden] { display: none; }
+dialog .pair { display: flex; gap: 12px; }
+dialog .pair > div { flex: 1; min-width: 0; }
+dialog .pair > div[hidden] { display: none; }
+textarea { font-family: var(--mono); font-size: 0.875rem; line-height: 1.55; padding: 8px 10px; resize: vertical; }
+input[type="text"]:focus, textarea:focus { outline: 2px solid var(--theme-color); outline-offset: 1px; border-color: var(--fg-color); }
+
+/* --- the top --- */
+
+/* One line that never wraps: each slot's width is its share of the line, never its words', so
+   nothing moves when the words change; a long one scrolls inside its slot. */
+#top { display: flex; align-items: center; gap: 8px; padding: 10px 16px 10px 0; }
+#strip {
+  flex: 1;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 18px;
+  min-width: 0;
+  height: 1.5em;
+  padding-left: 16px;
+  overflow: hidden;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.tag {
+  flex: none;
+  padding: 1px 10px;
+  border: var(--control-border-width) solid var(--fg2-color);
+  border-radius: 999px;
+  color: var(--fg2-color);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0.5;
+}
+/* Manage the editor, on the tray: amber while it is on. */
+.tag.on { border-color: var(--amber-color); background: var(--amber-color); color: hsl(35 90% 10%); opacity: 1; }
+/* Whether the page hears the helper: room kept for its longest words, and nothing shown while it does. */
+.tag.link { min-width: 9.5em; text-align: center; opacity: 1; }
+.tag.link.busy { border-color: var(--theme-color); color: var(--theme-color-text); }
+.tag.link.bad { border-color: var(--bad-color); color: var(--bad-color); }
+
+.chip { display: flex; flex: 1 1 0; gap: 6px; align-items: baseline; min-width: 0; }
+.chip .label { flex: none; color: var(--fg2-color); font-weight: 600; white-space: nowrap; }
+.chip .text { flex: 1 1 auto; }
+.chip .tail, .card .activity .tail { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--fg2-color); }
+.chip .tail:empty { display: none; }
+.chip.busy .text { color: var(--theme-color-text); }
+.chip.bad, .chip.bad .label { color: var(--bad-color); }
+
+/* A line in a window of its own (ticker.ts): it scrolls when too long, faded where it is cut. */
+.ticker {
+  --fade: 1.25em;
+  --cut-start: 0px;
+  --cut-end: 0px;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 var(--cut-start), #000 calc(100% - var(--cut-end)), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 var(--cut-start), #000 calc(100% - var(--cut-end)), transparent 100%);
+}
+.ticker.cut-start { --cut-start: var(--fade); }
+.ticker.cut-end { --cut-end: var(--fade); }
+.ticker .run { display: inline-block; white-space: pre; will-change: transform; }
+
+#notice {
+  margin: 0 16px 12px;
+  padding: 8px 12px;
+  border: var(--control-border-width) solid var(--bad-color);
+  border-radius: var(--border-radius);
+  color: var(--fg-color);
+  font-size: 0.875rem;
+}
+
+/* --- the lanes: Ready, then the six a session moves cards through --- */
+
+#lanes {
+  display: grid;
+  grid-template-columns: minmax(16rem, 1.4fr) repeat(6, minmax(13rem, 1fr));
+  gap: 10px;
+  align-items: start;
+  overflow-x: auto;
+  padding: 0 16px 16px;
+}
+
+/* A lane is at most about the window's height, and its cards scroll inside it. */
+.column {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 24px);
+  min-height: 10rem;
+  padding: 8px;
+  background: var(--bg2-color);
+  border-radius: var(--border-radius);
+}
+.column h2, #backlog h2 {
+  display: flex;
+  justify-content: space-between;
+  margin: 2px 6px 8px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--fg2-color);
+  cursor: default;
+}
+.column.users h2 { color: var(--fg-color); }
+
+.cards {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 4rem;
+}
+.column .cards {
+  flex: 1;
+  overflow-y: auto;
+  /* Room for the cards' shadows and borders inside the scroll. */
+  margin: -3px;
+  padding: 3px;
+}
+
+/* --- Backlog: the cards alone, left to right and top to bottom --- */
+
+#backlog { padding: 8px 16px 48px; }
+.backlog-head { display: flex; align-items: center; gap: var(--gap); margin: 0 0 10px; }
+#backlog h2 { gap: 8px; margin: 0 6px; font-size: 1rem; color: var(--fg-color); }
+#backlog h2 .count { font-weight: 500; color: var(--fg2-color); }
+.cards.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 10px;
+  min-height: 6rem;
+}
+.cards.grid .card { display: flex; flex-direction: column; }
+.cards.grid .card footer { margin-top: auto; padding-top: 8px; }
+
+.card {
+  padding: 10px 12px;
+  background: var(--card-color);
+  border: var(--control-border-width) solid transparent;
+  border-radius: var(--border-radius);
+  box-shadow: var(--card-shadow);
+}
+.card.movable { cursor: grab; user-select: none; }
+.card.movable:hover { border-color: var(--fg2-color); }
+
+/* Dragging a card: it floats under the pointer, and a gap stands where it would land. */
+.card.floating {
+  position: fixed;
+  z-index: 50;
+  margin: 0;
+  pointer-events: none;
+  cursor: grabbing;
+  box-shadow: var(--box-shadow);
+  border-color: var(--theme-color);
+}
+.gap {
+  border: var(--control-border-width) dashed var(--fg2-color);
+  border-radius: var(--border-radius);
+  opacity: 0.6;
+}
+body.dragging-card, body.dragging-card * { cursor: grabbing !important; user-select: none; }
+
+.card .title {
+  display: block;
+  width: 100%;
+  padding: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  color: var(--fg-color);
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.card button.title:hover, .card button.title:active { background: none; color: var(--fg-color); }
+
+.card .brief {
+  margin: 4px 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--fg2-color);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.card footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  margin-top: 8px;
+  font-size: 0.75rem;
+  color: var(--fg2-color);
+}
+.card .made { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card .move { flex: none; margin-left: auto; font-size: 0.75rem; white-space: nowrap; padding: 0.1em 0.6em; }
+
+
+/* A card the factory has taken. */
+.card.taken { cursor: pointer; }
+.card.taken .made { white-space: normal; }
+.card.taken:hover { border-color: var(--fg2-color); }
+.card.needs, .card.needs:hover { border-color: var(--theme-color); }
+/* What its session is doing: one line of fixed height, whatever the words. */
+.card .activity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 1.45em;
+  margin: 4px 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--fg2-color);
+}
+.card .activity .text { flex: 1 1 auto; }
+.card .activity.on .text { color: var(--theme-color-text); }
+/* Its beat keeps in step however often the card is drawn again (ticker.ts's `pulse`). */
+.pulse {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--theme-color);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+@keyframes pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
+.card .question {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  font-size: 0.8125rem;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  background: var(--bg2-color);
+  border-radius: 8px;
+}
+/* A card its session rejected, with its reason. */
+.card.rejected, .card.rejected:hover { border-color: var(--theme-color); }
+.card .rejected {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  font-size: 0.8125rem;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  background: var(--bg2-color);
+  border-left: 3px solid var(--theme-color);
+  border-radius: 8px;
+}
+.card .approval { margin-top: 8px; padding: 6px 8px; background: var(--bg2-color); border-radius: 8px; }
+.card .approval .asks {
+  display: -webkit-box;
+  margin: 0 0 6px;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+/* A request its session insisted on after the user's no. */
+.card .approval.insisted { border-left: 3px solid var(--theme-color); }
+.card .approval .insists {
+  display: -webkit-box;
+  margin: 0 0 4px;
+  overflow: hidden;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.card .row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.card .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-left: auto; }
+.card .row button, .card .acts button { font-size: 0.75rem; white-space: nowrap; padding: 0.1em 0.6em; }
+
+/* --- the dialog --- */
+
+dialog {
+  width: min(100% - 2rem, 680px);
+  padding: 20px 22px;
+  color: var(--fg-color);
+  background: var(--bg-color);
+  border: var(--control-border-width) solid var(--fg2-color);
+  border-radius: var(--border-radius);
+  box-shadow: var(--box-shadow);
+}
+dialog::backdrop { background: hsl(190 30% 8% / 35%); }
+dialog label { display: block; margin-top: 14px; font-size: 0.8125rem; font-weight: 600; color: var(--fg2-color); }
+dialog .made { margin: 10px 0 0; font-size: 0.8125rem; color: var(--fg2-color); }
+dialog .rejected {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg2-color);
+  border-left: 3px solid var(--theme-color);
+  border-radius: 8px;
+}
+dialog .rejected[hidden] { display: none; }
+dialog .error { margin: 10px 0 0; font-size: 0.875rem; color: var(--bad-color); }
+dialog .buttons { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+dialog .buttons[hidden] { display: none; }
+dialog .confirm .grow { font-size: 0.875rem; }
+
+/* The view dialog: a task the factory has taken. */
+dialog.view { width: min(100% - 2rem, 820px); }
+dialog h3 { margin: 18px 0 6px; font-size: 0.8125rem; font-weight: 600; color: var(--fg2-color); }
+dialog .activity { margin: 4px 0 0; font-size: 0.875rem; color: var(--theme-color-text); }
+/* The command its session is running, in full: only here, never on its card. */
+dialog .detail {
+  max-height: 10rem;
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg2-color);
+  border-radius: 8px;
+}
+dialog .detail[hidden] { display: none; }
+dialog details { margin-top: 10px; }
+dialog summary { cursor: pointer; font-size: 0.8125rem; font-weight: 600; color: var(--fg2-color); }
+dialog .brief-text { margin: 6px 0 0; font-size: 0.875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+dialog .question p {
+  margin: 0;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg2-color);
+  border-radius: 8px;
+}
+dialog .approval { margin-top: 8px; padding: 10px 12px; border: var(--control-border-width) solid var(--theme-color); border-radius: var(--border-radius); }
+dialog .approval .asks { margin: 0; font-family: var(--mono); font-size: 0.8125rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+dialog .approval pre { max-height: 14rem; margin: 6px 0 0; overflow: auto; font-size: 0.75rem; }
+dialog .approval .buttons { flex-wrap: wrap; margin-top: 8px; }
+dialog .approval input[type="text"] { flex: 1 1 12rem; min-width: 0; width: auto; margin: 0; font-size: 0.875rem; }
+dialog .approval.insisted { border-left-width: 4px; }
+dialog .approval .said { margin: 0 0 4px; font-size: 0.875rem; color: var(--fg2-color); white-space: pre-wrap; overflow-wrap: anywhere; }
+dialog .approval .insists { margin: 0 0 8px; font-size: 0.875rem; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+dialog .approval .final { margin: 6px 0 0; font-size: 0.8125rem; color: var(--fg2-color); }
+dialog .recording { margin-top: 6px; padding: 6px 10px; background: var(--bg2-color); border-radius: 8px; }
+dialog .recording .head { display: flex; align-items: center; gap: 8px; font-size: 0.875rem; }
+dialog .marks { margin: 4px 0 0; padding: 0; list-style: none; font-family: var(--mono); font-size: 0.8125rem; white-space: pre; }
+.log {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.log li { padding: 6px 10px; background: var(--bg2-color); border-radius: 8px; }
+.log li.you { background: none; border: var(--control-border-width) solid var(--bg2-color); }
+.log li.empty { background: none; color: var(--fg2-color); font-size: 0.875rem; }
+.log .head { display: flex; gap: 8px; font-size: 0.75rem; color: var(--fg2-color); }
+.log .who { font-weight: 600; }
+.log .text { margin: 2px 0 0; font-size: 0.875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.log .files { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; font-size: 0.8125rem; }
+.log .file { color: var(--fg2-color); }
+
+#operations > * { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+#operations > div { padding:10px 0; font-size:.875rem; border-bottom:1px solid var(--bg2-color); }
+#operations .grow { min-width:0; overflow-wrap:anywhere; flex:1 1 12em; }
+#operations button { font-weight:400; }
+.recording video { width:100%; max-height:50vh; }

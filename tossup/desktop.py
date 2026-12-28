@@ -27,6 +27,23 @@ def web(factory, key):
                 for r in db.execute("SELECT * FROM permissions WHERE decision IS NULL")
             ]
             usage = b.limits(db, factory.settings)
+            summaries = {
+                row["task"]: dict(row)
+                for row in db.execute("""
+                SELECT task,min(at) AS created,max(at) AS changed,
+                    max(CASE WHEN author='factory' AND body='Started' THEN at END) AS started,
+                    (SELECT author FROM history WHERE task=h.task ORDER BY id LIMIT 1) AS creator,
+                    (SELECT body FROM history WHERE task=h.task AND author='worker' ORDER BY id DESC LIMIT 1) AS report
+                FROM history h GROUP BY task
+            """)
+            }
+            for p in permissions:
+                row = db.execute(
+                    "SELECT reason FROM permissions WHERE run=? AND decision='deny' ORDER BY id DESC LIMIT 1",
+                    (p["run"],),
+                ).fetchone()
+                p["denial"] = row[0] if row else ""
+        cfg = factory.settings
         return dict(
             columns=COLUMNS,
             tasks=b.tasks(),
@@ -37,7 +54,15 @@ def web(factory, key):
             servers=c.servers,
             closable=[k for k, v in c.apps.items() if hasattr(v, "close")],
             paused=factory.paused,
-            models=list(factory.settings.get("models", {})),
+            summaries=summaries,
+            models=[
+                dict(id=k, label=v.get("label") or k, agent=v["agent"])
+                for k, v in cfg.get("models", {}).items()
+            ],
+            capacity=cfg.get("running", 0),
+            pool=cfg.get("pool", 2),
+            default=cfg.get("default_model", ""),
+            threshold=cfg.get("usage", 90),
         )
 
     def action(op, **data):

@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS tasks(
  run TEXT DEFAULT '', conversation TEXT DEFAULT '', tip TEXT DEFAULT '', report TEXT DEFAULT '',
  tokens INTEGER DEFAULT 0,cost REAL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,task INTEGER,at REAL,author TEXT,body TEXT);
+CREATE INDEX IF NOT EXISTS task_history ON history(task,id);
 CREATE TABLE IF NOT EXISTS permissions(id INTEGER PRIMARY KEY,run TEXT,task INTEGER,request TEXT,decision TEXT,reason TEXT);
 CREATE TABLE IF NOT EXISTS usage_windows(
  provider TEXT, name TEXT, percent REAL, reset REAL, refused INTEGER, PRIMARY KEY(provider,name));
@@ -111,7 +112,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
         with self.c.transaction() as db:
             r = self.get(db, task)
             stage = r["stage"]
-            if action in ("Ready", "Backlog", "Edit", "Delete", "Top"):
+            if action in ("Ready", "Backlog", "Edit", "Delete", "Top", "Place"):
                 self.get(db, task, ["Ready", "Backlog"])
                 if action == "Delete":
                     if r["tree"]:
@@ -119,18 +120,37 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                     db.execute("DELETE FROM tasks WHERE id=?", (task,))
                     return
                 if action == "Edit":
-                    for k in ("title", "brief", "model"):
+                    if "project" in fields and fields["project"] != r["project"]:
+                        if (
+                            r["tree"]
+                            or not db.execute(
+                                "SELECT 1 FROM projects WHERE name=? AND archived=0",
+                                (fields["project"],),
+                            ).fetchone()
+                        ):
+                            raise Refused(
+                                "Choose an active project before a worktree is assigned"
+                            )
+                    for k in ("title", "brief", "model", "project"):
                         if k in fields and (k != "title" or fields[k].strip()):
                             db.execute(
                                 f"UPDATE tasks SET {k}=? WHERE id=?", (fields[k], task)
                             )
-                elif action == "Top":
-                    db.execute(
-                        "UPDATE tasks SET place=(SELECT min(place)-1 FROM tasks) WHERE id=?",
-                        (task,),
-                    )
                 else:
-                    stage = action
+                    if action in ("Ready", "Backlog"):
+                        stage = action
+                    order = [
+                        row[0]
+                        for row in db.execute(
+                            "SELECT id FROM tasks WHERE stage=? AND id!=? ORDER BY place,id",
+                            (stage, task),
+                        )
+                    ]
+                    index = 0 if action == "Top" else fields.get("index", len(order))
+                    order.insert(max(0, index), task)
+                    db.executemany(
+                        "UPDATE tasks SET place=? WHERE id=?", enumerate(order)
+                    )
             elif action == "Resume":
                 self.get(db, task, ["Review", "Needs you", "Stuck"])
                 if r["run"]:
@@ -164,6 +184,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 ).fetchone()[0] >= settings.get("pool", 2):
                     continue
                 run = uuid.uuid4().hex
+                self.log(db, r["id"], "factory", "Started")
                 recycle = None
                 if not r["tree"]:
                     candidate = db.execute(

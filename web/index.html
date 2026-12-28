@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#009c9f">
+  <title>Board · Tossup</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./board.css">
+  <script type="module" src="./main.ts"></script>
+</head>
+<body>
+  <header id="top">
+    <section id="strip" aria-label="Resources and tasks"></section>
+    <select id="project-filter" aria-label="Whose tasks the board shows" title="Show one project's tasks, or every project's" hidden></select>
+    <button id="manage" type="button">Manage</button>
+    <span id="link" class="tag link" role="status"></span>
+  </header>
+  <p id="notice" role="status" hidden></p>
+  <dialog id="controls" class="view">
+    <div class="buttons"><h2 class="grow">Manage Tossup</h2><button id="dismiss">Close</button></div>
+    <div id="operations"></div>
+  </dialog>
+  <main id="lanes"></main>
+  <section id="backlog" data-zone="Backlog" aria-labelledby="backlog-title">
+    <div class="backlog-head">
+      <h2 id="backlog-title">Backlog <span id="backlog-count" class="count"></span></h2>
+      <button type="button" id="new-task" class="primary" disabled>New task</button>
+    </div>
+    <p id="no-projects" class="made" hidden>Choose Manage to register or restore a project.</p>
+    <div id="backlog-cards" class="cards grid" data-column="Backlog"></div>
+  </section>
+
+  <dialog id="task-dialog" aria-labelledby="dialog-title">
+    <form id="task-form">
+      <h2 id="dialog-title">New task</h2>
+      <p id="task-rejected" class="rejected" hidden></p>
+      <label for="task-title">Title</label>
+      <input id="task-title" type="text" maxlength="200" required autocomplete="off" spellcheck="true">
+      <label for="task-brief">Brief</label>
+      <textarea id="task-brief" rows="14" maxlength="20000" spellcheck="true"
+                placeholder="What to do and why, the files or area, and what done looks like."></textarea>
+      <div class="pair">
+        <div id="task-project-box">
+          <label for="task-project">Project</label>
+          <select id="task-project"></select>
+        </div>
+        <div>
+          <label for="task-model">Model</label>
+          <select id="task-model" title="The model its session runs on, and how hard it thinks, in Claude Code, Codex or Antigravity. The prices are list prices in US dollars a million tokens, input / output. The default is the configured default model, as it is when the task is taken."></select>
+        </div>
+      </div>
+      <p id="task-made" class="made"></p>
+      <p id="task-error" class="error" role="alert" hidden></p>
+      <div id="task-buttons" class="buttons">
+        <button type="button" id="task-delete" class="danger">Delete</button>
+        <span class="grow"></span>
+        <button type="button" id="task-cancel">Cancel</button>
+        <button type="submit" id="task-save" class="primary">Add to Backlog</button>
+      </div>
+      <div id="task-confirm" class="buttons confirm" hidden>
+        <span id="confirm-text" class="grow"></span>
+        <button type="button" id="confirm-no">Keep</button>
+        <button type="button" id="confirm-yes" class="danger">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="view-dialog" class="view" aria-labelledby="view-title">
+    <form id="view-form">
+      <h2 id="view-title"></h2>
+      <p id="view-facts" class="made"></p>
+      <p id="view-usage" class="made" title="Every model call reads the whole conversation again, mostly from the cache, so what a session read grows with each call. What it wrote is its work." hidden></p>
+      <p id="view-activity" class="activity" hidden></p>
+      <pre id="view-detail" class="detail" hidden></pre>
+      <details id="view-brief-box">
+        <summary>Brief</summary>
+        <p id="view-brief" class="brief-text"></p>
+      </details>
+      <section id="view-question" class="question" hidden>
+        <h3>It asks you</h3>
+        <p id="view-question-text"></p>
+      </section>
+      <section id="view-approvals" hidden></section>
+      <section id="view-recordings" hidden></section>
+      <section>
+        <h3>What has happened</h3>
+        <ol id="view-log" class="log"></ol>
+      </section>
+      <div id="view-reply" hidden>
+        <label id="view-words-label" for="view-words">Your answer</label>
+        <textarea id="view-words" rows="5" maxlength="20000" spellcheck="true"></textarea>
+      </div>
+      <p id="view-error" class="error" role="alert" hidden></p>
+      <div id="view-buttons" class="buttons">
+        <button type="button" id="view-stop" class="danger">Stop</button>
+        <button type="button" id="view-discard" class="danger">Discard</button>
+        <span class="grow"></span>
+        <button type="button" id="view-note">Add note</button>
+        <button type="button" id="view-close">Close</button>
+        <button type="button" id="view-merge">Merge</button>
+        <button type="submit" id="view-send" class="primary">Reply</button>
+      </div>
+      <div id="view-confirm" class="buttons confirm" hidden>
+        <span id="view-confirm-text" class="grow"></span>
+        <button type="button" id="view-confirm-no">Not now</button>
+        <button type="button" id="view-confirm-yes" class="primary"></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -17,7 +17,9 @@ $tool = (Resolve-Path .\.venv\Scripts\tossup.exe).Path
 & $tool desktop
 ```
 
-Open the board from the tray. Register a primary Git worktree there or use `& $tool register NAME PATH .bin`. The optional extensions select files requiring checkout. Use `archive NAME` and `restore NAME` to pause or resume a project. The optional `staged` command checks the staged set from a checkout root. Setup installs no Git or agent hooks.
+Open the board from the tray. Choose Manage for projects, reservations, recovery and factory controls. Drag cards between Backlog and Ready or use Alt and the arrow keys to reorder them. Select History to review notes and recordings.
+
+Register a primary Git worktree there or use `& $tool register NAME PATH .bin`. The optional extensions select files requiring checkout. Use `archive NAME` and `restore NAME` to pause or resume a project. The optional `staged` command checks the staged set from a checkout root. Setup installs no Git or agent hooks.
 
 For startup use `.\startup.ps1 -ProfilePath $env:TOSSUP_HOME`. Supply `-Remove` to undo it. The shortcut points to this checkout. Keep the virtual environment in place.
 
@@ -36,5 +38,7 @@ Every admitted call has a completion record. Missing completions and uncertain l
 The factory starts paused. Set `running`, per-project `pool`, the reported usage threshold `usage` in percent, `default_model` and `models` in settings. A model entry can look like `"local-choice":{"agent":"codex","model":"MODEL_ID","effort":"medium","enabled":false}`. Enable only authorized accounts. The board tracks each reported usage window separately. When one reaches the threshold or reports a refusal, new work for that provider waits for a lower reading or the reported reset time. Reports without a reset time are ignored. Usage gating depends on client reports and does not guarantee a spending cap. Resuming the factory with enabled models can spend money.
 
 Only an operator moves a task to Ready. Workers use separate Git branches and the same scheduler. A worker can leave notes, ask a question, request reconsideration of a denial, or submit committed changes. Resume supplies the operator's answer to the existing conversation. Merge verifies the reviewed tip and fast-forwards the clean primary checkout. Send diverged work back for integration. Discard removes the local task branch and worktree, including uncommitted files. Nothing pushes automatically.
+
+The board uses the previous MIT-licensed Tossup frontend. After changing `web/`, run `bun test web` and `bun web/build.ts` to regenerate `tossup/board.html`. The packaged app needs no JavaScript build tools.
 
 Use `python -m pytest tests` inside the virtual environment with pytest installed.
