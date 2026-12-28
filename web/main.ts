@@ -203,6 +203,7 @@ function render() {
   running.lastElementChild!.replaceChildren(...now.map(runningCard));
   byId("upcoming").classList.toggle("idle", !after.length);
   byId("empty").hidden = !!(now.length || after.length);
+  byId("paused").hidden = !board.paused;
   next.replaceChildren(...after.map((task, i) => taskCard(task, i, next)));
 
   list.hidden = !!viewing;

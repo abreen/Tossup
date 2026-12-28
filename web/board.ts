@@ -25,7 +25,7 @@ export type Task = {
 };
 export type Section = { id: number; name: string };
 // A Tossup started before sections existed sends none.
-export type Board = { project: { name: string; archived: number }; sections?: Section[]; tasks: Task[] };
+export type Board = { project: { name: string; archived: number }; sections?: Section[]; tasks: Task[]; paused?: boolean };
 export type Entry = { id: number; author: string; body: string; at: number; permission?: Permission };
 export type Attachment = { name: string; marks?: string[] };
 

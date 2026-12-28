@@ -33,6 +33,7 @@ class Page:
 
     def __init__(self, board, port, page):
         self.board, self.page = board, page
+        self.factory = None
         self.url = f"http://127.0.0.1:{port}/?project=Pier#key"
 
     def sql(self, text, *args):
@@ -89,7 +90,8 @@ def tossup(browser, tmp_path, monkeypatch):
     board = Board(Coordinator(tmp_path / "test.sqlite", {}))
     with board.c.transaction() as db:
         db.execute("INSERT INTO projects(name,root) VALUES('Pier',?)", (str(tmp_path),))
-    config = uvicorn.Config(web(Factory(board, {"running": 0, "models": {}}), "key"), port=0, log_level="error")
+    factory = Factory(board, {"running": 0, "models": {}})
+    config = uvicorn.Config(web(factory, "key"), port=0, log_level="error")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -100,7 +102,9 @@ def tossup(browser, tmp_path, monkeypatch):
     page.set_default_timeout(5000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    yield Page(board, server.servers[0].sockets[0].getsockname()[1], page)
+    shown = Page(board, server.servers[0].sockets[0].getsockname()[1], page)
+    shown.factory = factory
+    yield shown
     context.close()
     server.should_exit = True
     thread.join(5)
@@ -1125,3 +1129,12 @@ def test_name_and_number_stay_in_view(tossup, width):
     assert boxes(page, ".top")[0][1] == boxes(page, ".page")[0][1]
     if width == 1440:
         assert boxes(page, ".recordings")[0][1] >= boxes(page, ".top")[0][3]
+
+
+def test_queue_shows_when_the_factory_is_paused(tossup):
+    page = tossup.open()
+    tossup.queue(True)
+    assert page.locator("#paused").is_visible()
+    tossup.factory.paused = False
+    tossup.refresh()
+    assert not page.locator("#paused").is_visible()

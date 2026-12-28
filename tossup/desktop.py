@@ -79,7 +79,12 @@ def web(factory, key):
                         (project,),
                     )
                 ]
-                return {"project": dict(info), "sections": sections, "tasks": tasks}
+                return {
+                    "project": dict(info),
+                    "sections": sections,
+                    "tasks": tasks,
+                    "paused": factory.paused,
+                }
             usage = b.limits(db, factory.settings)
         cfg = factory.settings
         return dict(

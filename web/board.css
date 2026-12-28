@@ -263,7 +263,8 @@ main { container-type: inline-size; display: flex; flex-direction: column; min-h
 .peeking:not(.queueing) #queue > :not(#edge) { opacity: 0; }
 .peeking:not(.queueing) #queue > #edge { opacity: 1; }
 #queue > * { flex: none; }
-#queue h2 { font-size: 21px; line-height: 32px; margin-bottom: 10px; }
+#queue h2 { display: flex; justify-content: space-between; font-size: 21px; line-height: 32px; margin-bottom: 10px; }
+#paused { font-size: 16px; }
 #queue h3 { font-size: 16px; line-height: 24px; margin-bottom: 7px; }
 #running { margin-bottom: 20px; }
 #running > div, #next { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
