@@ -814,7 +814,7 @@ function askMerge(): void {
 function askDiscard(): void {
   const task = viewedTask();
   if (!task) return;
-  showViewConfirm(`Discard “${task.title}”? This removes the card, its local worktree and task branch, including uncommitted changes.`,
+  showViewConfirm(`Discard “${task.title}”? This removes the card and its clean worktree. Local branches and commits are kept. Save or move any local files first.`,
     "Discard", "discard", () => viewChange("discard it", "Discard", {task:task.id,}));
 }
 

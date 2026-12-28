@@ -193,9 +193,6 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                     ).fetchone()
                     if candidate:
                         recycle = dict(candidate)
-                        db.execute(
-                            "UPDATE tasks SET tree='' WHERE id=?", (candidate["id"],)
-                        )
                 db.execute(
                     "UPDATE tasks SET stage='Working',model=?,run=?,report='' WHERE id=?",
                     (model, run, r["id"]),
@@ -208,17 +205,16 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             branch = f"task-{r['id']}-{r['run'][:6]}"
             tree = root.parent / (root.name + "-" + branch)
             prior = r.get("recycle")
-            if prior and self.reusable(prior, r["project"]):
+            if prior and self.recycle(r, prior, branch):
                 tree = Path(prior["tree"])
-                git(tree, "switch", "-c", branch, r["base"])
             else:
                 git(root, "worktree", "add", "-b", branch, str(tree), r["base"])
+                with self.c.transaction() as db:
+                    db.execute(
+                        "UPDATE tasks SET tree=?,branch=? WHERE run=?",
+                        (str(tree), branch, r["run"]),
+                    )
             r.update(tree=str(tree), branch=branch)
-            with self.c.transaction() as db:
-                db.execute(
-                    "UPDATE tasks SET tree=?,branch=? WHERE run=?",
-                    (str(tree), branch, r["run"]),
-                )
         if (
             git(r["tree"], "branch", "--show-current") != r["branch"]
             or self.projects.find(Path(r["tree"]))["name"] != r["project"]
@@ -226,16 +222,63 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             raise Refused("Worker checkout changed")
         return Path(r["tree"])
 
+    def recycle(self, task, prior, branch):
+        tree = Path(prior["tree"])
+        ticket = uuid.uuid4().hex
+        with self.c.transaction() as db:
+            if not db.execute(
+                "SELECT 1 FROM tasks WHERE id=? AND stage='Done' AND tree=?",
+                (prior["id"], str(tree)),
+            ).fetchone() or any(
+                Path(r[0]) == tree for r in db.execute("SELECT root FROM requests")
+            ):
+                return False
+            db.execute(
+                "INSERT INTO requests VALUES(?,?,'{}','switching',?,?)",
+                ("switch-" + ticket, str(tree), str(task["id"]), ticket),
+            )
+        try:
+            if not self.reusable(prior, task["project"]):
+                return False
+            git(
+                tree,
+                "checkout",
+                "--no-overwrite-ignore",
+                "-b",
+                branch,
+                "refs/heads/" + task["base"],
+            )
+            with self.c.transaction() as db:
+                if (
+                    not db.execute(
+                        "SELECT 1 FROM requests WHERE ticket=?", (ticket,)
+                    ).fetchone()
+                    or not db.execute(
+                        "UPDATE tasks SET tree=?,branch=? WHERE run=?",
+                        (str(tree), branch, task["run"]),
+                    ).rowcount
+                ):
+                    raise Refused("Worktree reservation changed")
+                db.execute("UPDATE tasks SET tree='' WHERE id=?", (prior["id"],))
+            return True
+        finally:
+            with self.c.transaction() as db:
+                db.execute("DELETE FROM requests WHERE ticket=?", (ticket,))
+
     def reusable(self, prior, project):
         tree = Path(prior["tree"])
         try:
             return (
                 tree.is_dir()
+                and not any(
+                    hasattr(app, "conflicts") and app.conflicts(tree)
+                    for app in self.c.apps.values()
+                )
                 and self.projects.find(tree)["name"] == project
                 and git(tree, "branch", "--show-current") == prior["branch"]
                 and git(tree, "rev-parse", "HEAD") == prior["tip"]
                 and not git(tree, "status", "--porcelain")
-                and str(tree) not in self.projects.assets(tree, "list").values()
+                and tree not in map(Path, self.projects.assets(tree, "list").values())
             )
         except (OSError, Refused):
             return False
@@ -386,7 +429,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             if (
                 t["run"]
                 or db.execute(
-                    "SELECT 1 FROM requests WHERE root=?", (t["tree"],)
+                    "SELECT 1 FROM requests WHERE root=? COLLATE NOCASE", (t["tree"],)
                 ).fetchone()
             ):
                 raise Refused("Task still active")
@@ -410,19 +453,32 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 for app in self.c.apps.values():
                     if hasattr(app, "conflicts") and app.conflicts(tree):
                         raise Refused("Close the application first")
-                git(p[0], "worktree", "remove", "--force", str(tree))
-                git(p[0], "branch", "-D", t["branch"])
-                db.execute(
-                    "DELETE FROM assets WHERE project=? AND owner=?",
-                    (t["project"], t["tree"]),
-                )
+                if git(
+                    tree, "status", "--porcelain", "--ignored", "--untracked-files=all"
+                ):
+                    raise Refused(
+                        "Commit or move local and ignored files before discarding"
+                    )
+                if any(
+                    Path(row[0]) == tree
+                    for row in db.execute(
+                        "SELECT owner FROM assets WHERE project=?", (t["project"],)
+                    )
+                ):
+                    raise Refused("Release this worktree's asset claims first")
+                git(p[0], "worktree", "remove", str(tree))
             db.execute("DELETE FROM tasks WHERE id=?", (task,))
 
-    def recover(self, session):
+    def recover(self, session, ticket):
         with self.c.transaction() as db:
+            if db.execute(
+                "DELETE FROM requests WHERE session=? AND ticket=? AND phase='switching'",
+                (session, ticket),
+            ).rowcount:
+                return
             interrupted = db.execute(
-                "SELECT reason FROM requests WHERE session=? AND phase='merging'",
-                (session,),
+                "SELECT reason FROM requests WHERE session=? AND ticket=? AND phase='merging'",
+                (session, ticket),
             ).fetchone()
             if interrupted:
                 task = int(interrupted[0])
@@ -434,7 +490,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 db.execute("UPDATE tasks SET stage='Review' WHERE id=?", (task,))
                 self.log(db, task, "operator", "Interrupted merge returned for review")
                 return
-        self.c.reconcile(session)
+        self.c.reconcile(session, ticket)
 
     def merge(self, task):
         with self.c.transaction() as db:
@@ -443,15 +499,17 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 "SELECT root FROM projects WHERE name=?", (r["project"],)
             ).fetchone()[0]
             if db.execute(
-                "SELECT 1 FROM requests WHERE root IN (?,?)", (root, r["tree"])
+                "SELECT 1 FROM requests WHERE root COLLATE NOCASE IN (?,?)",
+                (root, r["tree"]),
             ).fetchone():
                 raise Refused("Release resources in these two worktrees before merging")
+            ticket = uuid.uuid4().hex
             barrier = f"merge-{task}"
             db.executemany(
-                "INSERT INTO requests(session,root,targets,phase,reason) VALUES(?,?,'{}','merging',?)",
+                "INSERT INTO requests VALUES(?,?,'{}','merging',?,?)",
                 [
-                    (barrier, root, str(task)),
-                    (barrier + "-worker", r["tree"], str(task)),
+                    (barrier, root, str(task), ticket),
+                    (barrier + "-worker", r["tree"], str(task), ticket),
                 ],
             )
             db.execute("UPDATE tasks SET stage='Merging' WHERE id=?", (task,))
@@ -470,19 +528,20 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 if hasattr(app, "conflicts") and app.conflicts(root, tree):
                     raise Refused("Close applications before merge")
             self.projects.assets(tree, "merge")
-            git(root, "merge", "--ff-only", r["tip"])
+            git(root, "merge", "--ff-only", "--no-overwrite-ignore", r["tip"])
         except Exception as exc:
             with self.c.transaction() as db:
+                if not db.execute(
+                    "DELETE FROM requests WHERE ticket=?", (ticket,)
+                ).rowcount:
+                    raise
                 db.execute("UPDATE tasks SET stage='Review' WHERE id=?", (task,))
-                db.execute(
-                    "DELETE FROM requests WHERE phase='merging' AND reason=?",
-                    (str(task),),
-                )
                 self.log(db, task, "factory", str(exc))
             raise
         with self.c.transaction() as db:
-            db.execute(
-                "DELETE FROM requests WHERE phase='merging' AND reason=?", (str(task),)
-            )
+            if not db.execute(
+                "DELETE FROM requests WHERE ticket=?", (ticket,)
+            ).rowcount:
+                raise Refused("Merge was reconciled. Verify the integration branch")
             self.log(db, task, "operator", "Merged " + r["tip"])
             db.execute("UPDATE tasks SET stage='Done' WHERE id=?", (task,))

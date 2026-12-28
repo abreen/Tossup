@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from .core import Coordinator, Refused
@@ -87,9 +88,17 @@ def server(c, key, root):
 
     @api.tool()
     def wait(seconds: float = 10) -> str:
-        for r in c.status():
-            if r["session"] == key:
-                return acquire(r["targets"], seconds)
+        if os.environ.get("TOSSUP_CODE_ONLY"):
+            raise Refused("This client is limited to code tasks")
+        for r in c.status(tickets=True):
+            if r["session"] == key and Path(r["root"]) == Path(root).resolve():
+                return c.advance(
+                    r["ticket"],
+                    key,
+                    r["root"],
+                    json.dumps(r["targets"], sort_keys=True),
+                    time.monotonic() + seconds,
+                )
         raise Refused("No pending request")
 
     @api.tool()

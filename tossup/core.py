@@ -24,7 +24,9 @@ class Coordinator:
                 r["name"] == "ticket" for r in db.execute("PRAGMA table_info(requests)")
             ):
                 db.execute("ALTER TABLE requests ADD COLUMN ticket TEXT")
-                db.execute("UPDATE requests SET ticket=hex(randomblob(16))")
+            db.execute(
+                "UPDATE requests SET ticket=hex(randomblob(16)) WHERE ticket IS NULL"
+            )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS calls(session TEXT, id TEXT, server TEXT, PRIMARY KEY(session,id))"
             )
@@ -103,7 +105,7 @@ class Coordinator:
                         if row["phase"] != "queued":
                             return row["phase"]
                         break
-                    if row["phase"] == "merging":
+                    if row["phase"] in ("merging", "switching"):
                         blocked |= Path(root) == Path(row["root"])
                     else:
                         blocked |= bool(
@@ -273,8 +275,12 @@ class Coordinator:
                     else:
                         self.apps[name].release(root, target)
 
-    def reconcile(self, session):
+    def reconcile(self, session, ticket):
         """Operator only, after checking outstanding work and preserving edits."""
         with self.transaction() as db:
+            if not db.execute(
+                "DELETE FROM requests WHERE session=? AND ticket=? AND phase NOT IN ('merging','switching')",
+                (session, ticket),
+            ).rowcount:
+                raise Refused("Reservation changed. Check Status")
             db.execute("DELETE FROM calls WHERE session=?", (session,))
-            db.execute("DELETE FROM requests WHERE session=?", (session,))

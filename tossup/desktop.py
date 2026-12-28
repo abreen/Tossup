@@ -109,7 +109,7 @@ def web(factory, key):
         elif op == "Release":
             c.release(data["session"], expected=data.get("ticket"))
         elif op == "Recover":
-            b.recover(data["session"])
+            b.recover(data["session"], data["ticket"])
         elif op == "Reserve":
             return reserve(c, **data)
         elif op == "Close":

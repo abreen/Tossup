@@ -107,12 +107,12 @@ def test_interrupted_merge(project):
     with p.c.transaction() as db:
         db.execute("UPDATE tasks SET stage='Merging' WHERE id=?", (task,))
         db.execute(
-            "INSERT INTO requests(session,root,targets,phase,reason) VALUES(?,?,'{}','merging',?)",
+            "INSERT INTO requests(session,root,targets,phase,reason,ticket) VALUES(?,?,'{}','merging',?,'t')",
             ("barrier", str(root), str(task)),
         )
     assert p.c.acquire("agent", root, {"device": ""}) == "queued"
     with pytest.raises(Refused):
         p.c.release("barrier")
-    board.recover("barrier")
+    board.recover("barrier", "t")
     assert board.tasks()[0]["stage"] == "Review"
     assert p.c.acquire("agent", root, {"device": ""}) == "owned"

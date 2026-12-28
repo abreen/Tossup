@@ -105,7 +105,7 @@ export function controls(state, call, act) {
             "Have you checked the process, saved edits and confirmed no work remains in flight?",
           )
         )
-          await call("Recover", { session });
+          await call("Recover", { session, ticket: r.ticket });
       });
     }
     const projects = line("Projects", "h3");

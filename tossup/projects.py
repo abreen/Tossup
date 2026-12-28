@@ -32,6 +32,11 @@ def git(root, *args):
     return result.stdout.rstrip("\n")
 
 
+def generation(folder):
+    info = Path(folder).stat()
+    return f"{info.st_dev}-{info.st_ino}"
+
+
 def trees(root):
     return [
         Path(item[9:]).resolve()
@@ -48,8 +53,14 @@ class Projects:
                 "CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY,root TEXT UNIQUE,branch TEXT,extensions TEXT,archived INTEGER DEFAULT 0)"
             )
             db.execute(
-                "CREATE TABLE IF NOT EXISTS assets(project TEXT,file TEXT COLLATE NOCASE,owner TEXT,used INTEGER,base TEXT,PRIMARY KEY(project,file))"
+                "CREATE TABLE IF NOT EXISTS assets(project TEXT,file TEXT COLLATE NOCASE,owner TEXT,used INTEGER,base TEXT,generation TEXT,PRIMARY KEY(project,file))"
             )
+            if not any(
+                r["name"] == "generation"
+                for r in db.execute("PRAGMA table_info(assets)")
+            ):
+                # Old claims cannot be authenticated by observing today's directory.
+                db.execute("ALTER TABLE assets ADD COLUMN generation TEXT")
 
     def register(self, name, root, extensions=()):
         root = Path(root).resolve(strict=True)
@@ -157,13 +168,19 @@ class Projects:
                 raise Refused(f"No matching files for {path}")
             files.update(group)
         with self.c.transaction() as db:
-            changes = {t: changed(t) for t in trees(root)}
+            checkouts = trees(root)
+            identities = {t: generation(t) for t in checkouts}
+            changes = {t: changed(t) for t in checkouts}
             for row in db.execute(
                 "SELECT * FROM assets WHERE project=?", (project,)
             ).fetchall():
                 tree = Path(row["owner"])
                 if tree not in changes:
                     continue
+                if row["generation"] != identities[tree]:
+                    raise Refused(
+                        f"Asset owner changed or is unverified: {tree}. Reconcile the claim before continuing"
+                    )
                 key = (project, row["file"])
                 if row["file"].lower() in changes[tree]:
                     db.execute(
@@ -209,21 +226,24 @@ class Projects:
                     ):
                         raise Refused(f"{file} is held or changed elsewhere")
                     db.execute(
-                        "INSERT OR IGNORE INTO assets VALUES(?,?,?,?,?)",
+                        "INSERT OR IGNORE INTO assets VALUES(?,?,?,?,?,?)",
                         (
                             project,
                             file,
                             str(root),
                             int(file.lower() in changes[root]),
                             git(root, "ls-tree", main, "--", file),
+                            identities[root],
                         ),
                     )
-                elif owner != str(root):
+                elif not owner or Path(owner) != root:
                     raise Refused(f"Claim {file} here first")
                 elif action == "release" and file.lower() not in changes[root]:
                     db.execute(
                         "DELETE FROM assets WHERE project=? AND file=?", (project, file)
                     )
+            if any(generation(t) != identity for t, identity in identities.items()):
+                raise Refused("Worktree changed during asset check")
             return claims()
 
 

@@ -44,7 +44,7 @@ def test_fault(tmp_path):
         c.acquire("a", tmp_path, {"a": ""})
     assert c.status()[0]["phase"] == "recovery"
     assert c.acquire("b", tmp_path, {"a": ""}) == "queued"
-    c.reconcile("a")
+    c.reconcile("a", c.status(tickets=True)[0]["ticket"])
     c.release("b")
     assert not c.status()
 
@@ -96,7 +96,7 @@ def test_late_response_after_operator_recovery(tmp_path, stage):
             else:
                 pending = pool.submit(c.release, "same")
         assert entered.wait(5)
-        c.reconcile("same")
+        c.reconcile("same", c.status(tickets=True)[0]["ticket"])
         assert c.acquire("same", tmp_path, {"b": ""}) == "owned"
         resume.set()
         with pytest.raises(TimeoutError if stage == "prepare" else Refused):
