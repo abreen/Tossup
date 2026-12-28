@@ -67,6 +67,77 @@ def test_cancellation(tmp_path):
         assert not c.status()
 
 
+@pytest.mark.parametrize("stage", ["prepare", "verify", "release"])
+def test_late_response_after_operator_recovery(tmp_path, stage):
+    from threading import Event
+
+    entered, resume = Event(), Event()
+
+    def pause(*args):
+        entered.set()
+        assert resume.wait(5)
+        if stage == "prepare":
+            raise TimeoutError("old launch failed")
+
+    class App:
+        def prepare(self, *args):
+            pass
+
+    app = App()
+    setattr(app, stage, pause)
+    c = Coordinator(tmp_path / "db", {"x": "a", "y": "b"}, {"a": app})
+    with ThreadPoolExecutor() as pool:
+        if stage == "prepare":
+            pending = pool.submit(c.acquire, "same", tmp_path, {"a": ""})
+        else:
+            c.acquire("same", tmp_path, {"a": ""})
+            if stage == "verify":
+                pending = pool.submit(c.begin, "same", "x", "call", tmp_path)
+            else:
+                pending = pool.submit(c.release, "same")
+        assert entered.wait(5)
+        c.reconcile("same")
+        assert c.acquire("same", tmp_path, {"b": ""}) == "owned"
+        resume.set()
+        with pytest.raises(TimeoutError if stage == "prepare" else Refused):
+            pending.result()
+        [row] = c.status()
+        assert row["phase"] == "owned" and row["targets"] == {"b": ""}
+
+
+def test_upgrade_preserves_outstanding_call_and_queue(tmp_path):
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "db")
+    db.executescript("""
+        CREATE TABLE requests(session TEXT PRIMARY KEY, root TEXT, targets TEXT, phase TEXT, reason TEXT);
+        CREATE TABLE calls(session TEXT, id TEXT, server TEXT, PRIMARY KEY(session,id));
+        INSERT INTO calls VALUES('a','1','app');
+    """)
+    with db:
+        db.executemany(
+            """INSERT INTO requests VALUES(?,?,'{"device": ""}',?,'')""",
+            [("a", str(tmp_path), "owned"), ("b", str(tmp_path), "queued")],
+        )
+    db.close()
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    with pytest.raises(Refused):
+        c.release("a")
+    c.finish("a", "app", "1")
+    c.release("a")
+    assert c.acquire("b", tmp_path, {"device": ""}) == "owned"
+
+
+def test_failed_stop_retains_quiet_companion(tmp_path):
+    c = Coordinator(tmp_path / "db", {"app": "device", "other": "quiet"})
+    c.acquire("a", tmp_path, {"device": "", "quiet": None})
+    with pytest.raises(TimeoutError):
+        with c.operation("a", "device", drop=("quiet",)):
+            raise TimeoutError
+    assert c.status()[0]["phase"] == "recovery"
+    assert c.acquire("b", tmp_path, {"quiet": ""}) == "queued"
+
+
 def test_companions(tmp_path):
     c = Coordinator(tmp_path / "db", {"app": "device", "other": "quiet"})
     c.acquire("a", tmp_path, {"device": "", "quiet": None})

@@ -91,7 +91,7 @@ def test_interrupted_merge(project):
     with p.c.transaction() as db:
         db.execute("UPDATE tasks SET stage='Merging' WHERE id=?", (task,))
         db.execute(
-            "INSERT INTO requests VALUES(?,?,'{}','merging',?)",
+            "INSERT INTO requests(session,root,targets,phase,reason) VALUES(?,?,'{}','merging',?)",
             ("barrier", str(root), str(task)),
         )
     assert p.c.acquire("agent", root, {"device": ""}) == "queued"

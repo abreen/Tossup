@@ -18,8 +18,13 @@ class Coordinator:
         self.apps = apps or {}
         with self.transaction() as db:
             db.execute(
-                "CREATE TABLE IF NOT EXISTS requests(session TEXT PRIMARY KEY, root TEXT, targets TEXT, phase TEXT, reason TEXT)"
+                "CREATE TABLE IF NOT EXISTS requests(session TEXT PRIMARY KEY, root TEXT, targets TEXT, phase TEXT, reason TEXT, ticket TEXT)"
             )
+            if not any(
+                r["name"] == "ticket" for r in db.execute("PRAGMA table_info(requests)")
+            ):
+                db.execute("ALTER TABLE requests ADD COLUMN ticket TEXT")
+                db.execute("UPDATE requests SET ticket=hex(randomblob(16))")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS calls(session TEXT, id TEXT, server TEXT, PRIMARY KEY(session,id))"
             )
@@ -40,7 +45,7 @@ class Coordinator:
             return [
                 dict(r, targets=json.loads(r["targets"]))
                 for r in db.execute(
-                    "SELECT *, (SELECT count(*) FROM calls c WHERE c.session=requests.session) AS active FROM requests ORDER BY rowid"
+                    "SELECT session,root,targets,phase,reason, (SELECT count(*) FROM calls c WHERE c.session=requests.session) AS active FROM requests ORDER BY rowid"
                 )
             ]
 
@@ -66,14 +71,19 @@ class Coordinator:
         until = time.monotonic() + wait
         with self.transaction() as db:
             db.execute(
-                "INSERT OR IGNORE INTO requests VALUES(?,?,?,'queued','')",
+                "INSERT OR IGNORE INTO requests VALUES(?,?,?,'queued','',hex(randomblob(16)))",
                 (session, root, encoded),
             )
+            ticket = db.execute(
+                "SELECT ticket FROM requests WHERE session=?", (session,)
+            ).fetchone()[0]
         while True:
             with self.transaction() as db:
                 blocked = False
                 for row in db.execute("SELECT * FROM requests ORDER BY rowid"):
                     if row["session"] == session:
+                        if row["ticket"] != ticket:
+                            raise Refused("Reservation was cancelled")
                         if (root, encoded) != (row["root"], row["targets"]):
                             raise Refused(
                                 "Release or cancel before changing the resource set"
@@ -93,12 +103,12 @@ class Coordinator:
                     db.execute("DELETE FROM requests WHERE session=?", (session,))
                     return "Release the conflicting reservation before adopting this process"
                 if not blocked:
-                    self.phase(db, session, "preparing")
+                    self.phase(db, ticket, "preparing")
                     break
             if time.monotonic() >= until:
                 return "queued"
             time.sleep(0.15)
-        with self.protect(session, "owned"):
+        with self.protect(ticket, "owned"):
             for name, target in targets.items():
                 if name in self.apps and target is not None:
                     if adopt_pid is not None:
@@ -107,25 +117,38 @@ class Coordinator:
                         self.apps[name].prepare(Path(root), target)
         return "owned"
 
-    def phase(self, db, session, phase, reason=""):
-        db.execute(
-            "UPDATE requests SET phase=?,reason=? WHERE session=?",
-            (phase, reason, session),
-        )
+    def phase(self, db, ticket, phase, reason=""):
+        return db.execute(
+            "UPDATE requests SET phase=?,reason=? WHERE ticket=?",
+            (phase, reason, ticket),
+        ).rowcount
 
     @contextmanager
-    def protect(self, session, success):
+    def protect(self, ticket, success, targets=None):
         try:
             yield
         except Exception as error:
             with self.transaction() as db:
-                self.phase(db, session, "recovery", str(error))
+                self.phase(db, ticket, "recovery", str(error))
             raise
         with self.transaction() as db:
-            if success:
-                self.phase(db, session, success)
+            if success == "verify":
+                current = db.execute(
+                    "SELECT 1 FROM requests WHERE ticket=? AND phase='owned'", (ticket,)
+                ).fetchone()
+            elif success:
+                current = self.phase(db, ticket, success)
+                if targets is not None:
+                    db.execute(
+                        "UPDATE requests SET targets=? WHERE ticket=?",
+                        (json.dumps(targets, sort_keys=True), ticket),
+                    )
             else:
-                db.execute("DELETE FROM requests WHERE session=?", (session,))
+                current = db.execute(
+                    "DELETE FROM requests WHERE ticket=?", (ticket,)
+                ).rowcount
+            if not current:
+                raise Refused("Reservation changed during operation")
 
     def owner(self, db, session):
         row = db.execute(
@@ -133,22 +156,18 @@ class Coordinator:
         ).fetchone()
         if not row or row["phase"] != "owned":
             raise Refused("Acquire this resource in this session first")
-        return Path(row["root"]), json.loads(row["targets"])
+        return Path(row["root"]), json.loads(row["targets"]), row["ticket"]
 
     def begin(self, session, server, call, root):
         with self.transaction() as db:
-            path, targets = self.owner(db, session)
+            path, targets, ticket = self.owner(db, session)
             name = self.servers[server]
             if not call or targets.get(name) is None or Path(root).resolve() != path:
                 raise Refused(f"Acquire {name} in this worktree first")
             db.execute("INSERT INTO calls VALUES(?,?,?)", (session, call, server))
         if name in self.apps:
-            try:
+            with self.protect(ticket, "verify"):
                 self.apps[name].verify(path, targets[name])
-            except Exception as error:
-                with self.transaction() as db:
-                    self.phase(db, session, "recovery", str(error))
-                raise
 
     def finish(self, session, server, call):
         with self.transaction() as db:
@@ -163,53 +182,38 @@ class Coordinator:
             raise Refused("Outstanding operation. Check completion before recovery")
 
     @contextmanager
-    def operation(self, session, resource, *companions):
+    def operation(self, session, resource, *companions, drop=()):
         with self.transaction() as db:
-            root, targets = self.owner(db, session)
+            root, targets, ticket = self.owner(db, session)
             self.idle(db, session)
             if (
                 not {resource, *companions} <= targets.keys()
                 or targets[resource] is None
             ):
                 raise Refused(f"Acquire {resource} together with {companions}")
-            self.phase(db, session, "busy")
-        with self.protect(session, "owned"):
+            self.phase(db, ticket, "busy")
+        with self.protect(ticket, "owned", targets if drop else None):
             if resource in self.apps:
                 self.apps[resource].verify(root, targets[resource])
             yield root, targets[resource]
-
-    def drop_companions(self, session, *names):
-        """End an exclusive quiet period after the application confirms completion."""
-        with self.transaction() as db:
-            row = db.execute(
-                "SELECT targets FROM requests WHERE session=? AND phase='busy'",
-                (session,),
-            ).fetchone()
-            if not row:
-                raise Refused("No lifecycle action")
-            targets = json.loads(row[0])
-            for name in names:
+            for name in drop:
                 if targets.get(name) is None:
                     targets.pop(name, None)
-            db.execute(
-                "UPDATE requests SET targets=? WHERE session=?",
-                (json.dumps(targets, sort_keys=True), session),
-            )
 
     def release(self, session, close=None):
         with self.transaction() as db:
             if close is not None:
-                _, held = self.owner(db, session)
+                _, held, _ = self.owner(db, session)
                 if held.get(close) is None:
                     raise Refused("Acquire the application before closing it")
             if db.execute(
                 "DELETE FROM requests WHERE session=? AND phase='queued'", (session,)
             ).rowcount:
                 return
-            root, targets = self.owner(db, session)
+            root, targets, ticket = self.owner(db, session)
             self.idle(db, session)
-            self.phase(db, session, "releasing")
-        with self.protect(session, None):
+            self.phase(db, ticket, "releasing")
+        with self.protect(ticket, None):
             for name, target in targets.items():
                 if name in self.apps and target is not None:
                     if name == close:

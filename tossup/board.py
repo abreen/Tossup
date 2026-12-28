@@ -427,7 +427,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 raise Refused("Release resources in these two worktrees before merging")
             barrier = f"merge-{task}"
             db.executemany(
-                "INSERT INTO requests VALUES(?,?,'{}','merging',?)",
+                "INSERT INTO requests(session,root,targets,phase,reason) VALUES(?,?,'{}','merging',?)",
                 [
                     (barrier, root, str(task)),
                     (barrier + "-worker", r["tree"], str(task)),
