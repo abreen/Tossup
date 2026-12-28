@@ -13,9 +13,9 @@
       ╚════╝
 ```
 
-**Many coding agents. One app. Tossup makes them take turns.**
+**Many coding agents. One Godot or Blender. Tossup makes them take turns.**
 
-Works with Claude Code and Codex, and any app that has an MCP server, such as Blender.
+Works with Claude Code and Codex, and any app that has an MCP server.
 
 > Early release. Windows only.
 

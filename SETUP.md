@@ -35,7 +35,7 @@ In `settings.json`, map the app's MCP server name to a resource name:
 
 - `servers` is required. Two servers for one app share a resource name.
 - `native` is how to start the server. Factory workers need it. Leave it out if your client already has the server and you don't use the factory, or it is registered twice.
-- `apps` is optional. It lets Tossup open, save and close the app at each handoff. Without it, whoever has the app does that. No app integrations are included. See [Integrations](INTEGRATIONS.md).
+- `apps` is optional. It lets Tossup open, save and close the app at each handoff. Without it, whoever has the app does that. No Godot or Blender integration is included. See [Integrations](INTEGRATIONS.md).
 
 Agents then use three Tossup tools:
 
@@ -77,7 +77,7 @@ Antigravity cannot reserve an app. Its PreToolUse hook can run the same `tossup 
 Choose **Projects > Register** in the tray, or:
 
 ```powershell
-& $tool register NAME PATH .blend .png
+& $tool register NAME PATH .tscn .blend
 ```
 
 `PATH` is the main checkout, on the branch you merge into. The extensions are optional. Files with them can be changed in only one worktree at a time, and agents claim them with `checkout`. A claim ends when the file matches the main branch again or its worktree is deleted.
