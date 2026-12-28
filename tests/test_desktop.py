@@ -1,5 +1,9 @@
+import sys
+
+import pytest
 from starlette.testclient import TestClient
 
+from tossup import cli
 from tossup.desktop import Board, Factory, web
 
 
@@ -24,3 +28,23 @@ def test_board(project):
         history = client.post("/api", json=dict(op="History", task=1)).json()
         assert [h["body"] for h in history[:2]] == ["new", "original"]
         assert all(h["task"] == 1 for h in history)
+
+
+def test_default_profile(tmp_path, monkeypatch, capsys):
+    """Opening the app needs no arguments or environment."""
+    opened = []
+    monkeypatch.setattr(cli, "launch", opened.append)
+    monkeypatch.setattr(cli.Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("TOSSUP_HOME", raising=False)
+    monkeypatch.setattr(sys, "argv", ["tossup"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert "setup.ps1" in capsys.readouterr().err
+    for folder in (".tossup", "other"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "settings.json").write_text("{}")
+    cli.main()
+    monkeypatch.setenv("TOSSUP_HOME", str(tmp_path / "other"))
+    cli.main()
+    assert opened == [tmp_path / ".tossup", tmp_path / "other"]
+    assert cli.profile(tmp_path / ".tossup") == tmp_path / ".tossup"

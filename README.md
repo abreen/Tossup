@@ -4,18 +4,15 @@ Tossup coordinates local applications across Git worktrees. A SQLite file in one
 
 ## Windows quick start
 
-Use Python 3.12 or later and Git. Run these commands in PowerShell from this checkout with an unused profile directory.
+Use Python 3.12 or later and Git. Run this once in PowerShell from this checkout.
 
 ```powershell
-.\setup.ps1
-$env:TOSSUP_HOME = Join-Path $PWD '.runtime\trial'
-New-Item -ItemType Directory $env:TOSSUP_HOME -ErrorAction Stop
-'{"servers":{"device-server":"device"},"running":0}' |
-  Set-Content -Encoding ascii "$env:TOSSUP_HOME\settings.json"
-$tool = (Resolve-Path .\.venv\Scripts\tossup.exe).Path
-& $tool check
-& $tool desktop
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
+
+Then open Tossup from the Start menu, now and after quitting it. Setup adds that entry and creates a profile in `.tossup` in your user folder, with an empty `settings.json`. It keeps an existing profile. Quit and reopen Tossup after editing the settings.
+
+Commands below use `$tool = (Resolve-Path .\.venv\Scripts\tossup.exe).Path`. `& $tool` alone opens the app and `& $tool check` tests the setup. Set `TOSSUP_HOME` only to use a different profile, such as for a trial.
 
 Open the board from the tray. Choose Manage for projects, reservations, recovery and factory controls. Drag cards between Backlog and Ready or use Alt and the arrow keys to reorder them. Select History to review notes and recordings.
 
@@ -23,7 +20,7 @@ Register a primary Git worktree there or use `& $tool register NAME PATH .bin`. 
 
 The tray shows Status, application menus supplied by local integrations, and Factory controls. Open for myself waits in the same queue as agents. Cancel request withdraws a pending request. Release to agents saves and frees just that application. Default model persists in the local profile and leaves account enablement and usage limits unchanged.
 
-For startup use `.\startup.ps1 -ProfilePath $env:TOSSUP_HOME`. Supply `-Remove` to undo it. The shortcut points to this checkout. Keep the virtual environment in place.
+To start with Windows, run `.\startup.ps1`. Supply `-Remove` to undo it, or `-ProfilePath` for another profile. The shortcut points to this checkout. Keep the virtual environment in place.
 
 ## Clients
 
@@ -33,13 +30,13 @@ Each session is identified by its own client session ID and works in the checkou
 
 To try a session without installing anything, open a shell with the same profile and tool path, change to a worktree root and run `& $tool run codex` or `& $tool run claude`. These supply the same entries as launch flags. Trust the Tossup hooks in Codex under `/hooks` before sharing anything. Check both clients against a harmless tool first. Clients may skip disabled, failed or untrusted hooks. A shared OS account requires cooperative use.
 
-Map the exact MCP server name to a resource under `servers`. The example assumes an existing server named `device-server`. To supply its command from this profile, add `"native":{"device-server":{"command":"example-server","args":[]}}`. Avoid duplicate registrations. Desktop workers need the native entries supplied explicitly. Optional `apps` entries name a local integration module, class and options by resource. Only use trusted local configuration.
+Map the exact MCP server name to a resource under `servers`, such as `"servers":{"device-server":"device"}`. The example assumes an existing server named `device-server`. To supply its command from this profile, add `"native":{"device-server":{"command":"example-server","args":[]}}`. Avoid duplicate registrations. Desktop workers need the native entries supplied explicitly. Optional `apps` entries name a local integration module, class and options by resource. Only use trusted local configuration.
 
 Ask the client to call Tossup's `acquire` with `{"targets":{"device":""}}`, use the native server, then call `release`. Specify multiple targets together. A null target reserves a quiet companion without authorizing native use. For a queue entry call `wait` again or cancel with `release`. Change a resource set by releasing it first. The server keeps queued requests until cancellation. The tray shows the queue and the board can cancel abandoned requests.
 
 To stop agents going around a reservation from a shell, add `shell_deny` rules such as `{"pattern":"Editor\\.exe","message":"Use the editor tool","unless":"tasklist.*"}`. They apply to registered projects and need the entries from `preview` installed again. Antigravity's PreToolUse hook can run the same `tossup hook` command. It gets these rules and is kept out of shared applications.
 
-Every admitted call has a completion record. Clients report no completion for some failed or denied calls, so an agent's next Tossup call or the end of its session settles its earlier ones. An ordinary refusal, such as a failed build or an unsaved document, leaves the reservation as it was. Only an uncertain result blocks reuse. Check the actual process, active commands, document and disk state before using Recover. Save any edits manually first. Recover clears the reservation and operation records. Elapsed time never proves a call finished.
+Every admitted call has a completion record. Clients report no completion for some failed or denied calls, so an agent's next Tossup call or the end of its turn settles that turn's earlier ones. Interrupting a turn during a native call leaves the call open, because the application may still be working. So does rejecting a call in Claude in a way that stops the turn. Release is then refused until you use Recover. The session's next Tossup or application call, or the end of its next turn, makes status, the board and the tray show that Recover is needed. An ordinary refusal, such as a failed build or an unsaved document, leaves the reservation as it was. Only an uncertain result blocks reuse. Check the actual process, active commands, document and disk state before using Recover. Save any edits manually first. Recover clears the reservation and operation records. Elapsed time never proves a call finished.
 
 ## Factory
 

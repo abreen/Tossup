@@ -68,16 +68,21 @@ def hook(c, event, key=None):
     """Clients started without a session key are identified by their own session."""
     name = event.get("tool_name", "")
     agent = event.get("agent_id") or ""
+    # Claude and Codex name the turn differently. An interrupted call sends no event, so only
+    # its own turn can prove that it returned. A later turn leaves it for the operator.
+    turn = event.get("prompt_id") or event.get("turn_id") or ""
+    if turn and event["hook_event_name"] in ("PreToolUse", "Stop", "SubagentStop"):
+        c.interrupted(key or event["session_id"], agent, turn)
     if event["hook_event_name"] in ("Stop", "SubagentStop"):
-        # A finished turn has every result of its own calls. An interrupted one sends no event.
+        # A finished turn has every result of its own calls.
         if agent or event["hook_event_name"] == "Stop":
-            c.settle(key or event["session_id"], agent)
+            c.settle(key or event["session_id"], agent, turn=turn)
         return
     if name.startswith("mcp__tossup__"):
         # Clients run these calls one at a time, so this agent's earlier ones have returned.
         # A denied call, and every failed Codex call, sends no event of its own.
         if event["hook_event_name"] == "PreToolUse" and name != "mcp__tossup__approve":
-            c.settle(key or event["session_id"], agent)
+            c.settle(key or event["session_id"], agent, turn=turn)
         if not key and event["hook_event_name"] == "PreToolUse":
             with c.transaction() as db:
                 db.execute(
@@ -111,7 +116,10 @@ def hook(c, event, key=None):
         args = (key or session, server, event["tool_use_id"])
         match event["hook_event_name"]:
             case "PreToolUse":
-                c.begin(*args, checkout(event["cwd"]), agent)
+                c.begin(*args, checkout(event["cwd"]), agent, turn)
+            case "PostToolUseFailure" if event.get("is_interrupt"):
+                # The application may still be working.
+                c.interrupted(args[0], agent, None, args[2])
             case "PostToolUse" | "PostToolUseFailure":
                 c.finish(*args)
             case _:
@@ -228,14 +236,36 @@ def end_session(home, session):
     )
 
 
+def profile(named=None):
+    """Not in AppData, where Windows gives Store Python and packaged clients private copies."""
+    home = Path(named or os.environ.get("TOSSUP_HOME") or Path.home() / ".tossup")
+    if not (home / "settings.json").is_file():
+        raise Refused(f"No profile at {home}. Run setup.ps1 or set TOSSUP_HOME")
+    return home.resolve()
+
+
+def launch(home):
+    """Open the desktop without holding the terminal."""
+    import subprocess
+
+    python = Path(sys.executable).with_name("pythonw.exe")
+    subprocess.Popen(
+        [str(python), "-m", "tossup.cli", "desktop", str(home)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def main():
+    command = ""
     try:
-        command, *args = sys.argv[1:]
-        home = Path(
-            args[0]
-            if command in ("desktop", "hook", "mcp", "end") and args
-            else os.environ["TOSSUP_HOME"]
-        ).resolve(strict=True)
+        command, *args = sys.argv[1:] or [""]
+        named = command in ("desktop", "hook", "mcp", "end") and args
+        home = profile(args[0] if named else None)
+        if not command:
+            launch(home)
+            return
         event = json.load(sys.stdin) if command == "hook" else {}
         if "toolCall" in event:
             rules = json.loads((home / "settings.json").read_text("utf8"))
@@ -335,6 +365,10 @@ def main():
             )
     except Exception as error:
         print(f"Tossup refused: {error}", file=sys.stderr)
+        if command == "desktop" and Path(sys.executable).stem == "pythonw":
+            from .tray import message  # Nothing else would show why it did not open.
+
+            message(error)
         raise SystemExit(2)
 
 

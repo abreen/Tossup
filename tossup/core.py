@@ -30,10 +30,10 @@ class Coordinator:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS calls(session TEXT, id TEXT, server TEXT, PRIMARY KEY(session,id))"
             )
-            if not any(
-                r["name"] == "agent" for r in db.execute("PRAGMA table_info(calls)")
-            ):
-                db.execute("ALTER TABLE calls ADD COLUMN agent TEXT DEFAULT ''")
+            present = {r["name"] for r in db.execute("PRAGMA table_info(calls)")}
+            for name in ("agent", "turn"):
+                if name not in present:
+                    db.execute(f"ALTER TABLE calls ADD COLUMN {name} TEXT DEFAULT ''")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS identities(id TEXT PRIMARY KEY, session TEXT, root TEXT)"
             )
@@ -56,7 +56,8 @@ class Coordinator:
                 for r in db.execute(
                     "SELECT "
                     + ("ticket," if tickets else "")
-                    + "session,root,targets,phase,reason, (SELECT count(*) FROM calls c WHERE c.session=requests.session) AS active FROM requests ORDER BY rowid"
+                    + "session,root,targets,phase, CASE WHEN EXISTS(SELECT 1 FROM calls c WHERE c.session=requests.session AND c.turn='interrupted')"
+                    + " THEN 'Interrupted call. The operator must check the application and use Recover' ELSE reason END AS reason, (SELECT count(*) FROM calls c WHERE c.session=requests.session) AS active FROM requests ORDER BY rowid"
                 )
             ]
 
@@ -194,14 +195,15 @@ class Coordinator:
             raise Refused("Acquire this resource in this session first")
         return Path(row["root"]), json.loads(row["targets"]), row["ticket"]
 
-    def begin(self, session, server, call, root, agent=""):
+    def begin(self, session, server, call, root, agent="", turn=""):
         with self.transaction() as db:
             path, targets, ticket = self.owner(db, session)
             name = self.servers[server]
             if not call or targets.get(name) is None or Path(root).resolve() != path:
                 raise Refused(f"Acquire {name} in this worktree first")
             db.execute(
-                "INSERT INTO calls VALUES(?,?,?,?)", (session, call, server, agent)
+                "INSERT INTO calls(session,id,server,agent,turn) VALUES(?,?,?,?,?)",
+                (session, call, server, agent, turn),
             )
         try:
             if name in self.apps:
@@ -221,17 +223,28 @@ class Coordinator:
             ).rowcount:
                 raise Refused("Unknown call")
 
-    def settle(self, session, agent=None, call=None):
+    def settle(self, session, agent=None, call=None, turn=None):
         """Forget calls their client is known to have returned from."""
         with self.transaction() as db:
             db.execute(
-                "DELETE FROM calls WHERE session=? AND agent=ifnull(?,agent) AND id=ifnull(?,id)",
-                (session, agent, call),
+                "DELETE FROM calls WHERE session=? AND agent=ifnull(?,agent) AND id=ifnull(?,id) AND turn=ifnull(?,turn)",
+                (session, agent, call, turn),
+            )
+
+    def interrupted(self, session, agent, turn, call=None):
+        """Mark one call, or those this agent left open before the given turn. Only completion
+        or recovery clears them."""
+        with self.transaction() as db:
+            db.execute(
+                "UPDATE calls SET turn='interrupted' WHERE session=? AND agent=? AND turn!='' AND (id=? OR turn!=ifnull(?,turn))",
+                (session, agent, call, turn),
             )
 
     def idle(self, db, session):
         if db.execute("SELECT 1 FROM calls WHERE session=?", (session,)).fetchone():
-            raise Refused("Outstanding operation. Check completion before recovery")
+            raise Refused(
+                "Outstanding operation. If it was interrupted, ask the operator to check the application and use Recover"
+            )
 
     @contextmanager
     def operation(

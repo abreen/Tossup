@@ -106,6 +106,59 @@ def test_calls_without_completion(tmp_path):
     c.release("s")
 
 
+@pytest.mark.parametrize("field", ["prompt_id", "turn_id"])
+@pytest.mark.parametrize("reported", [False, True])
+def test_interrupted_call_needs_recovery(tmp_path, field, reported):
+    """Neither client reports an interrupted call. The next turn has a new ID."""
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c.acquire("s", tmp_path, {"device": ""})
+
+    def event(name, turn, tool="app__edit", call="", **extra):
+        e = dict(session_id="s", tool_use_id=call, cwd=str(tmp_path), **extra)
+        hook(
+            c, dict(e, tool_name="mcp__" + tool, hook_event_name=name, **{field: turn})
+        )
+
+    event("PreToolUse", "first", call="denied")
+    event("PreToolUse", "first", "tossup__status", "1")
+    assert not c.status()[0]["active"]
+    event("PreToolUse", "first", call="lost")
+    if reported:
+        event("PostToolUseFailure", "first", call="lost", is_interrupt=True)
+    assert bool(c.status()[0]["reason"]) == reported
+    event("PreToolUse", "helping", call="help", agent_id="helper")
+    assert bool(c.status()[0]["reason"]) == reported  # Another agent has its own turns.
+    event("PostToolUse", "helping", call="help", agent_id="helper")
+    event("PreToolUse", "second", call="2")
+    row = c.status()[0]
+    assert row["phase"] == "owned" and "Recover" in row["reason"]
+    event("PostToolUse", "second", call="2")
+    event("PreToolUse", "second", "tossup__release", "3")
+    event("Stop", "second")
+    with pytest.raises(Refused, match="Recover"):
+        c.release("s")
+    assert c.acquire("other", tmp_path, {"device": ""}) == "queued"
+    c.reconcile("s", c.status(tickets=True)[0]["ticket"])
+    assert c.acquire("other", tmp_path, {"device": ""}) == "owned"
+
+
+def test_late_completion_clears_an_interruption(tmp_path):
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c.acquire("s", tmp_path, {"device": ""})
+
+    def event(name, turn, call):
+        e = dict(session_id="s", cwd=str(tmp_path), tool_name="mcp__app__edit")
+        hook(c, dict(e, hook_event_name=name, prompt_id=turn, tool_use_id=call))
+
+    event("PreToolUse", "first", "slow")
+    event("PreToolUse", "second", "next")
+    assert "Recover" in c.status()[0]["reason"]
+    event("PostToolUse", "first", "slow")
+    assert not c.status()[0]["reason"]
+    event("PostToolUse", "second", "next")
+    c.release("s")
+
+
 def test_session_end_keeps_an_open_call(tmp_path):
     """Only a finished turn proves that its calls returned. Closing the client does not."""
     (tmp_path / "settings.json").write_text(json.dumps({"servers": {"app": "device"}}))

@@ -206,7 +206,9 @@ def desktop(home, c, settings):
     thread.start()
     while not server.started:
         if not thread.is_alive():
-            raise Refused("Board port unavailable")
+            raise Refused(
+                f"Tossup may already be running. Look for its tray icon. Port {port} is in use"
+            )
         time.sleep(0.1)
     threading.Thread(target=pump, daemon=True).start()
     if settings.get("open_board"):
