@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4 # Another version can build a different board.html.
+      - run: bun install --cwd web --frozen-lockfile
+      - run: bun test web
+      - run: bun web/build.ts
+      - name: Check that board.html is up to date
+        run: git diff --exit-code --stat
+
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Set up as a user would
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Menu $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.venv\Scripts\tossup.exe check
+      - run: .\.venv\Scripts\pip install -e .[test]
+      - run: .\.venv\Scripts\playwright install chromium
+      - run: .\.venv\Scripts\python -m pytest tests
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [page, app]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Draft a release
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

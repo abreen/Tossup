@@ -38,6 +38,8 @@ Run these from the virtual environment. See `SETUP.md` to install what they need
 - Build the page after changing `web/`: `bun web/build.ts`
 - Page unit tests: `bun test web`
 
+GitHub runs all of these, setup and a check that `board.html` is up to date, on every pull request and push to `main`. Pushing a tag such as `v0.1.0` also drafts a release once they pass.
+
 Test real workflows on disposable projects and isolated ports. Use fakes for contention and faults. Do not change live projects, services, hooks, agent settings or global Python. No paid calls or publishing. Installed hooks can run straight from this checkout, so test changes to them in a separate clone first.
 
 ## Committing
