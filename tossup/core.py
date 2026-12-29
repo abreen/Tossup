@@ -382,6 +382,16 @@ class Coordinator:
                     else:
                         self.apps[name].release(root, target)
 
+    def abandon(self, session, stopped=False):
+        """Leave what a closed client was doing for recovery. One that was not stopped may
+        still be releasing outside its own process."""
+        with self.transaction() as db:
+            db.execute("UPDATE calls SET interrupted=1 WHERE session=?", (session,))
+            db.execute(
+                "UPDATE requests SET phase='recovery',reason='The agent closed while Tossup was working with the app' WHERE session=? AND (phase IN ('preparing','busy') OR (phase='releasing' AND ?))",
+                (session, stopped),
+            )
+
     def reconcile(self, session, ticket):
         """Operator only, after checking outstanding work and preserving edits."""
         with self.transaction() as db:

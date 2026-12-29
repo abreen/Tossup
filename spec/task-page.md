@@ -10,7 +10,7 @@ a tab returns to the board.
 | Ready | Edit, move to the Backlog, delete |
 | Working | Stop |
 | Needs you | The question and a reply |
-| Stuck | The reason, add to the queue with optional instructions, [discard](worktrees.md#discard) |
+| Stuck | [What happened](#stuck), add to the queue with optional instructions, [discard](worktrees.md#discard) |
 | Review | The report, [merge](merging.md), send back, [discard](worktrees.md#discard) |
 | Done | The report, discard |
 
@@ -21,6 +21,14 @@ A [permission request](permissions.md) is shown first, with Allow and Deny. A ne
 [project](projects.md), tasks can be edited but not added to the queue.
 
 [Attachments](attachments.md) and recordings are shown with the description.
+
+## Stuck
+
+The page says whether you stopped the agent or something went wrong, and why.
+The card and the heading read Stopped or Stuck.
+
+If the agent left an app that needs [recovery](recovery.md), the page names it
+and says what to do. That goes away once the app is recovered.
 
 ## Drafts
 

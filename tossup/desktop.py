@@ -15,13 +15,21 @@ from starlette.routing import Route
 
 from .board import EVIDENCE, Board
 from .core import Refused
-from .tray import Operator, board_icon, match_windows, menu_open, notifier
+from .tray import Operator, board_icon, match_windows, menu_open, notifier, stuck
 from .workers import Factory
 
 
 def web(factory, key):
     b = factory.board
     c = b.c
+
+    def unrecovered():
+        """The apps in each worktree that need recovery."""
+        found = {}
+        for r in c.status(tickets=True):
+            if stuck(r):
+                found.setdefault(Path(r["root"]), []).extend(r["targets"])
+        return found
 
     def state(project):
         if project is None:  # An older shortcut. The page picks one of these.
@@ -31,6 +39,7 @@ def web(factory, key):
                     for p in b.projects.list()
                 ]
             }
+        held = unrecovered()
         with c.transaction() as db:
             permissions = [
                 dict(r)
@@ -46,7 +55,7 @@ def web(factory, key):
                     max(CASE WHEN author='operator' AND body LIKE 'Merged %' THEN at END) AS finished,
                     max(CASE WHEN author='worker' THEN at END) AS reported,
                     max(CASE WHEN author='operator' AND (body LIKE 'Edit %' OR body LIKE 'Ready %') THEN at END) AS edited,
-                    (SELECT body FROM history WHERE task=h.task AND author='factory' ORDER BY id DESC LIMIT 1) AS outcome,
+                    (SELECT body FROM history WHERE task=h.task AND author='factory' AND body NOT LIKE 'Reserved %' ORDER BY id DESC LIMIT 1) AS outcome,
                     (SELECT author FROM history WHERE task=h.task ORDER BY id LIMIT 1) AS creator,
                     (SELECT body FROM history WHERE task=h.task AND author='worker' ORDER BY id DESC LIMIT 1) AS report
                 FROM history h
@@ -74,6 +83,7 @@ def web(factory, key):
             ):
                 task = dict(row)
                 task.update(summaries.get(task["id"], {}))
+                task["held"] = held.get(Path(task["tree"]), []) if task["tree"] else []
                 task["permissions"] = [p for p in permissions if p["task"] == task["id"]]
                 tasks.append(task)
             sections = [
@@ -172,8 +182,10 @@ def web(factory, key):
             return JSONResponse(
                 await run_in_threadpool(state, request.query_params.get("project"))
             )
-        except Exception as exc:
+        except Refused as exc:
             return JSONResponse(str(exc), 400)
+        except Exception as exc:
+            return JSONResponse(f"Something went wrong in Tossup: {exc}", 400)
 
     return Starlette(
         routes=[Route("/", page), Route("/api", api, methods=["GET", "POST"])]

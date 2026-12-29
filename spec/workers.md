@@ -31,8 +31,10 @@ Tossup opened. This also works after Tossup was restarted. If something does not
 close, Stop says which process and the task stays Working, so it can be tried
 again. If the client had already gone, Tossup cannot find what it left running. A Stop meant for an earlier run of the task is refused.
 
-A reservation with an unfinished call stays for [recovery](recovery.md), even if
-the client ended normally.
+When the client has closed, Tossup releases what it had reserved. An app with an
+unfinished call, or that Tossup was still opening or saving when the worker was
+stopped, stays for [recovery](recovery.md) instead. So does one with an
+unfinished call after the client ended normally.
 
 The client's error output is kept in `worker-NUMBER.log` in the
 [profile](profile.md).

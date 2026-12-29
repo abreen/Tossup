@@ -1307,6 +1307,26 @@ def test_an_agents_text_cannot_act(tossup):
     assert page.evaluate("[window.hit ?? null, localStorage.getItem('tossup-board-token'), location.hash]") == [None, "key", ""]
 
 
+def test_a_stopped_task_says_so(tossup, tmp_path):
+    task, = tossup.add("Stuck", "One")
+    tree = str(tmp_path / "tree")
+    tossup.sql("UPDATE tasks SET tree=? WHERE id=?", tree, task)
+    for body in ("Started", "Stopped ", "Reserved Blender"):
+        tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'factory',?)", task, time.time(), body)
+    tossup.sql("INSERT INTO requests VALUES('run',?,'{\"Blender\": \"a.blend\"}','recovery','','t')", tree)
+    page = tossup.open()
+    assert page.locator("#waiting .kind").inner_text() == "Stopped"
+    page.locator("#waiting .card").click()
+    words = page.locator(".body .quote", has=page.locator("h3", has_text="Stopped")).locator("blockquote")
+    words.wait_for()
+    assert "You stopped the agent." in words.inner_text() and "Blender is still reserved." in words.inner_text()
+    assert page.locator("#log .event").all_inner_texts()[-2:] == ["You stopped the agent", "Blender stayed reserved"]
+    # Once it is recovered, only the history mentions it.
+    tossup.sql("DELETE FROM requests")
+    page.locator(".body blockquote", has_text="still reserved").wait_for(state="detached")
+    assert "You stopped the agent." in words.inner_text()
+
+
 def test_a_permission_request_is_shown_exactly(tossup):
     task, = tossup.add("Working", "One")
     command = "rm **/_old_/*.py `x` # not a heading"

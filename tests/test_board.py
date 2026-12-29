@@ -153,6 +153,17 @@ def test_worker_with_an_open_call(project, monkeypatch, ended):
     assert not f.active
     assert [r["active"] for r in p.c.status()] == [1] * kept
     assert b.tasks()[0]["stage"] == ("Stuck" if kept else "Needs you")
+    with p.c.transaction() as db:
+        bodies = [r[0] for r in db.execute("SELECT body FROM history WHERE author='factory' ORDER BY id")]
+    assert bodies[1:] == {
+        "finished": ["Needs you "],
+        "stopped": ["Stopped ", "Reserved device"],
+        "left a subagent's call": [
+            "Stuck The agent ended without releasing device",
+            "Reserved device",
+        ],
+    }[ended]
+    assert all(r["interrupted"] for r in p.c.status(tickets=True))
     other = p.c.acquire("other", project[1], {"device": ""})
     assert other == ("queued" if kept else "owned")
 

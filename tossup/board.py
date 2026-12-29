@@ -111,19 +111,21 @@ CREATE TABLE IF NOT EXISTS usage_windows(
     def get(self, db, task, stages=COLUMNS):
         r = db.execute("SELECT * FROM tasks WHERE id=?", (task,)).fetchone()
         if not r or r["stage"] not in stages:
-            raise Refused("Task changed or unavailable")
+            raise Refused("This task has changed or was removed. Reopen it to continue")
         return dict(r)
 
     def add(
         self, project, title, brief="", model="", author="operator", queue=False
     ):
         if not title.strip() or len(title) > 200 or len(brief) > 20000:
-            raise Refused("Check title and description")
+            raise Refused(
+                "Give the task a title of up to 200 characters and a description of up to 20,000"
+            )
         with self.c.transaction() as db:
             if not db.execute(
                 "SELECT 1 FROM projects WHERE name=? AND archived=0", (project,)
             ).fetchone():
-                raise Refused("Inactive project")
+                raise Refused("This project is archived or was removed. Check Projects in the tray")
             task = db.execute(
                 "INSERT INTO tasks(project,title,brief,model,place,stage) VALUES(?,?,?,?,?,?)",
                 (
@@ -145,7 +147,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             if not db.execute(
                 "SELECT 1 FROM projects WHERE name=? AND archived=0", (project,)
             ).fetchone():
-                raise Refused("Inactive project")
+                raise Refused("This project is archived or was removed. Check Projects in the tray")
             return db.execute(
                 "INSERT INTO sections(project,name) VALUES(?,?)",
                 (project, self.section_name(name)),
@@ -183,7 +185,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
     def section_name(name):
         name = name.strip()
         if not name or len(name) > 80:
-            raise Refused("Check the section name")
+            raise Refused("Give the section a name of up to 80 characters")
         return name
 
     @staticmethod
@@ -223,7 +225,9 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                         or len(title) > 200
                         or len(fields.get("brief", r["brief"])) > 20000
                     ):
-                        raise Refused("Check title and description")
+                        raise Refused(
+                "Give the task a title of up to 200 characters and a description of up to 20,000"
+            )
                     if "project" in fields and fields["project"] != r["project"]:
                         if (
                             r["tree"]
@@ -286,7 +290,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             elif action == "Resume":
                 self.get(db, task, ["Review", "Needs you", "Stuck"])
                 if r["run"]:
-                    raise Refused("Worker still active")
+                    raise Refused("The agent is still working. Stop it first")
                 stage = "Ready"
             else:
                 raise Refused(action)
@@ -397,7 +401,9 @@ CREATE TABLE IF NOT EXISTS usage_windows(
     def fence(self, db, tree, task):
         """Keep everyone out of a worktree while Git replaces or removes it."""
         if any(Path(r[0]) == tree for r in db.execute("SELECT root FROM requests")):
-            raise Refused("Release this worktree's resources first")
+            raise Refused(
+                "An app is reserved in this worktree. Release or recover it in the tray first"
+            )
         ticket = uuid.uuid4().hex
         db.execute(
             "INSERT INTO requests VALUES(?,?,'{}','switching',?,?)",
@@ -549,7 +555,8 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             if kind in ("Review", "Needs you", "Backlog", "Stuck"):
                 db.execute("UPDATE tasks SET report=? WHERE run=?", (kind, run))
 
-    def end(self, run, error=""):
+    def end(self, run, error="", stopped=False):
+        """Settle a run. The operator stopped it only if it had not already finished."""
         with self.c.transaction() as db:
             r = db.execute(
                 "SELECT * FROM tasks WHERE run=? AND run!='' AND report='Review'",
@@ -559,12 +566,12 @@ CREATE TABLE IF NOT EXISTS usage_windows(
         try:
             self.adopt(run)
         except Exception as e:
-            error = f"{error} {e}".strip()
+            error = f"{error}\n{e}".strip()
         if r:
             try:
                 self.assigned(r)
                 if not clean(r["tree"]):
-                    raise Refused("Commit outstanding edits")
+                    raise Refused("The agent submitted its work with uncommitted edits")
                 tip = git(r["tree"], "rev-parse", "HEAD")
             except Exception as e:
                 problem = str(e)
@@ -574,14 +581,23 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             ).fetchone()
             if not r:
                 return
-            if db.execute("SELECT 1 FROM requests WHERE session=?", (run,)).fetchone():
-                error = "Inspect unreleased resources. " + error
-            stage = "Stuck" if error else r["report"] or "Needs you"
+            stopped = stopped and not r["report"]
+            left = db.execute(
+                "SELECT targets FROM requests WHERE session=?", (run,)
+            ).fetchone()
+            if left:
+                names = ", ".join(json.loads(left[0]))
+                if not error and not stopped:
+                    error = f"The agent ended without releasing {names}"
+            stage = "Stuck" if error or stopped else r["report"] or "Needs you"
             if stage == "Review" and not tip:
-                stage, error = "Stuck", problem or "Submitted while ending"
+                stage, error = "Stuck", problem or "The agent submitted its work as it closed. Add it to the queue to submit again"
             if stage != "Review":
                 tip = ""
-            self.log(db, r["id"], "factory", stage + " " + error)
+            outcome = "Stopped" if stopped else stage
+            self.log(db, r["id"], "factory", outcome + " " + error)
+            if left:
+                self.log(db, r["id"], "factory", "Reserved " + names)
             db.execute(
                 "UPDATE tasks SET stage=?,run='',tip=? WHERE run=?", (stage, tip, run)
             )
@@ -664,7 +680,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 "UPDATE permissions SET decision=?,reason=? WHERE id=? AND decision IS NULL",
                 (decision, reason, i),
             ).rowcount:
-                raise Refused("Already resolved")
+                raise Refused("This request was already answered")
             r = db.execute(
                 "SELECT task,request FROM permissions WHERE id=?", (i,)
             ).fetchone()
@@ -684,7 +700,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             if expected_stage is not None and expected_stage != t["stage"]:
                 raise Refused("The task has changed. Reopen it to continue.")
             if t["run"]:
-                raise Refused("Task still active")
+                raise Refused("The agent is still working. Stop it first")
             if t["tree"]:
                 tree = Path(t["tree"])
                 p = db.execute(
@@ -718,7 +734,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 raise Refused("Task branch or repository changed")
             for app in self.c.apps.values():
                 if hasattr(app, "conflicts") and app.conflicts(tree):
-                    raise Refused("Close the application first")
+                    raise Refused("An app is open in this worktree. Close it, then discard again")
             if not gone:
                 if not clean(tree):
                     raise Refused("The worktree has uncommitted edits.")
@@ -786,7 +802,9 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 "SELECT 1 FROM requests WHERE root COLLATE NOCASE IN (?,?)",
                 (root, r["tree"]),
             ).fetchone():
-                raise Refused("Release resources in these two worktrees before merging")
+                raise Refused(
+                    "An app is reserved in this task's worktree or the main one. Release or recover it in the tray, then merge again"
+                )
             ticket = uuid.uuid4().hex
             barrier = f"merge-{task}"
             db.executemany(
@@ -802,11 +820,12 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             tree = Path(r["tree"])
             project = self.assigned(r)
             root = Path(project["root"])
-            if (
-                git(root, "branch", "--show-current") != project["branch"]
-                or git(tree, "rev-parse", "HEAD") != r["tip"]
-            ):
-                raise Refused("Branch changed since review")
+            if git(root, "branch", "--show-current") != project["branch"]:
+                raise Refused(
+                    f"The main worktree is on another branch. Switch it back to {project['branch']}"
+                )
+            if git(tree, "rev-parse", "HEAD") != r["tip"]:
+                raise Refused("The task's branch has changed since it was submitted")
             # Git itself refuses to overwrite untracked or hidden edits in the main checkout.
             if git(
                 root,
@@ -819,7 +838,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 raise Refused("Commit or undo the open edits in both worktrees")
             for app in self.c.apps.values():
                 if hasattr(app, "conflicts") and app.conflicts(root, tree):
-                    raise Refused("Close applications before merge")
+                    raise Refused("An app is open in one of these worktrees. Close it, then merge again")
             self.projects.assets(tree, "merge")
             git(root, "merge", "--ff-only", "--no-overwrite-ignore", r["tip"])
             # Git also succeeds when the work was integrated before. That counts as merged.
@@ -834,7 +853,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 ).rowcount:
                     raise
                 db.execute("UPDATE tasks SET stage='Review' WHERE id=?", (task,))
-                self.log(db, task, "factory", str(exc))
+                self.log(db, task, "factory", f"Unmerged {exc}")
             raise
         with self.c.transaction() as db:
             if not db.execute(

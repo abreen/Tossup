@@ -1,5 +1,5 @@
 import { type Attachment, type Board, type Entry, type Permission, type Section, type Tab, type Task, tabs, placeOf, sectioned, waitingOrder,
-  waitingKind, moved, projectColor, report, submittedReport, elapsed, cardText, explain, historyItems, finishedGroups, wokeAt } from "./board";
+  waitingKind, moved, projectColor, report, stuckReason, wasStopped, submittedReport, elapsed, cardText, explain, historyItems, finishedGroups, wokeAt } from "./board";
 import { carousel } from "./carousel";
 import { button, byId, el } from "./dom";
 import { CardDrag, type Drop } from "./drag";
@@ -896,6 +896,15 @@ function quote(heading: string, text: string | Node, mine = false) {
   return box;
 }
 
+/** Why a stuck task needs the operator, and what to do about it. */
+function stuckText(task: Task): string {
+  const stopped = wasStopped(task), held = task.held ?? [];
+  const parts = [stuckReason(task), report(task)];
+  if (stopped) parts.unshift("You stopped the agent." + (task.tree ? " Its work so far is kept." : ""));
+  if (held.length) parts.push(held.join(", ") + (held.length > 1 ? " are" : " is") + " still reserved. Check the app, then choose Recover in the Tossup tray menu.");
+  return parts.filter(Boolean).join("\n") || "The agent gave no reason. Its last messages are in the history.";
+}
+
 function fileLink(id: number, name: string) {
   const link = button(name, "file", () => {
     link.nextElementSibling?.matches(".error") && link.nextElementSibling.remove();
@@ -977,7 +986,8 @@ function drawTask(task: Task, entries: Entry[]) {
     const check = () => send.disabled = question && !words.value.trim();
     words.addEventListener("input", check);
     check();
-    main.push(quote(question ? "Question" : "Stuck", report(task)));
+    main.push(question ? quote("Question", report(task) || "The agent finished without a question or a report. Its last messages are in the history.")
+      : quote(waitingKind(task), stuckText(task)));
     reply = { heading: question ? "Your answer" : "Instructions (optional)", box, input: words };
     actions.push(send);
   } else if (stage === "Working" || stage === "Merging") {

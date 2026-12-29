@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { page } from "./build";
 import { type Task, type Entry, historyItems, historyTime, finishedGroups, wokeAt, videoMark, cardText, explain,
-  report, submittedReport, placeOf, waitingKind, waitingOrder, moved, projectColor, elapsed, clock } from "./board";
+  report, stuckReason, submittedReport, placeOf, waitingKind, waitingOrder, moved, projectColor, elapsed, clock } from "./board";
 
 const task = (stage: Task["stage"], fields: Partial<Task> = {}): Task => ({
   stage, id: 1, title: "Test", brief: "", tree: "", run: "", tip: "",
@@ -110,7 +110,7 @@ test("card text shortens paths without hiding errors or changing the report", ()
   for (const text of ["Support tcp/udp/icmp", "Fix input/output/timing", "See https://example.com/docs/page"]) {
     expect(cardText(text)).toBe(text);
   }
-  expect(report(task("Stuck", { outcome: "Stuck Commit open edits", report: "Review old" }))).toBe("Commit open edits");
+  expect(report(task("Stuck", { outcome: "Stuck Commit open edits", report: "Review old" }))).toBe("");
   expect(report(task("Backlog", { report: "Backlog No files", reported: 1, edited: 2 }))).toBe("");
   expect(report(task("Backlog", { report: "Backlog No files", reported: 2, edited: 1 }))).toBe("No files");
   expect(report(task("Needs you", { report: "Needs you Where?" }))).toBe("Where?");
@@ -136,6 +136,20 @@ test("history keeps agent writing distinct from actions, including identical wor
   // Older reports carry no label. Short events do not either, and stay events.
   expect(historyItems([row("factory", "Main is at 47fe6eb.\n\nStill open: frame time."), row("operator", "Merge")]).map(item => item.label))
     .toEqual(["", "Agent"]);
+});
+
+test("a stopped task is told apart from one that got stuck", () => {
+  const stopped = task("Stuck", { outcome: "Stopped ", report: "Stuck Old reason" });
+  expect([waitingKind(stopped), stuckReason(stopped), report(stopped)]).toEqual(["Stopped", "", ""]);
+  const failed = task("Stuck", { outcome: "Stuck Two\nlines", report: "Stuck Old reason", reported: 1, started: 2 });
+  expect([waitingKind(failed), stuckReason(failed), report(failed)]).toEqual(["Stuck", "Two\nlines", ""]);
+  const said = task("Stuck", { outcome: "Stuck ", report: "Stuck No license", reported: 3, started: 2 });
+  expect([stuckReason(said), report(said)]).toEqual(["", "No license"]);
+  const row = (body: string): Entry => ({ author: "factory", body, at: 1, id: 1 });
+  expect(historyItems([row("Unmerged Branch\nmoved"), row("Stopped "), row("Reserved device"), row("Stuck No client")])
+    .map(({ label, message }) => [label, message])).toEqual([
+    ["", "Agent got stuck"], ["", "device stayed reserved"],
+    ["", "You stopped the agent"], ["", "The task was not merged"]]);
 });
 
 test("history clock drops whole-hour minutes and keeps midnight and noon distinct", () => {

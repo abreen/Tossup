@@ -261,6 +261,11 @@ def test_factory_and_task_notifications(project):
     assert move("Needs you") == ["Needs you: First"]
     assert move("Stuck") == ["Stuck: First"]
     move("Working")
+    with b.c.transaction() as db:
+        b.log(db, first, "factory", "Stopped ")
+        b.log(db, first, "factory", "Reserved device")
+    assert move("Stuck") == ["Stopped: First"]
+    move("Working")
     assert move("Review") == ["Ready for review: First"]
     assert move("Merging") == []
     assert move("Review") == ["Not merged: First"]

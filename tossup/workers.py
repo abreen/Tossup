@@ -281,6 +281,13 @@ def recorded(c, run, call, server):
         )
 
 
+def explain(error):
+    """The message in a client's error, which can be an object."""
+    if isinstance(error, dict):
+        return str(error.get("message") or json.dumps(error))
+    return str(error)
+
+
 def approval(method, details, item):
     """A Codex request for the board, or None if it cannot show what would be allowed."""
     request = dict(method=method, details=details)
@@ -341,7 +348,8 @@ class Factory:
                 self.cancelled.add(run)
         if not active:  # Tossup restarted, or an earlier attempt failed.
             self.close(run)
-            self.board.end(run, "Operator reconciled interrupted worker")
+            error = self.release(run, stopped=True)
+            self.board.end(run, error, stopped=True)
             return
         try:
             self.close(run)
@@ -367,7 +375,28 @@ class Factory:
                 )
         if left:
             pids = ", ".join(str(pid) for pid, _ in left)
-            raise Refused(f"Could not stop process {pids}. Close it, then try again")
+            raise Refused(
+                f"Could not stop process {pids}. Close it in Task Manager, then stop the agent again"
+            )
+
+    def release(self, run, stopped=False):
+        """Release what a closed client held, or leave it for recovery. Return any problem."""
+        c, problem = self.board.c, ""
+        try:
+            if any(r["session"] == run for r in c.status()):
+                c.release(run)
+        except Exception as exc:
+            problem = f"Tossup could not release the agent's apps: {exc}"
+            if isinstance(exc, Refused):
+                problem = f"Release the agent's apps in the tray. Tossup could not: {exc}"
+                c.abandon(run, stopped)
+                # The board says which apps need recovery. Others were refused by the app.
+                if not any(
+                    r["session"] == run and r["phase"] == "owned" and not r["active"]
+                    for r in c.status()
+                ):
+                    problem = ""
+        return problem
 
     def work(self, t):
         error = ""
@@ -443,22 +472,29 @@ class Factory:
             elif agent == "antigravity":
                 args = [cfg.get("exe", "agy"), "acp", *flags]
             else:
-                raise Refused("Unverified client")
+                raise Refused(
+                    f'Tossup cannot run "{agent}". Correct this model in settings.json'
+                )
             with (Path(env["TOSSUP_HOME"]) / f"worker-{t['id']}.log").open("a") as log:
                 if run in self.cancelled:
-                    raise Refused("Stopped before launch")
-                p = subprocess.Popen(
-                    args,
-                    env=env,
-                    cwd=tree,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=log,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    text=True,
-                    encoding="utf8",
-                    errors="replace",
-                )
+                    raise Refused("Stopped")
+                try:
+                    p = subprocess.Popen(
+                        args,
+                        env=env,
+                        cwd=tree,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=log,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        text=True,
+                        encoding="utf8",
+                        errors="replace",
+                    )
+                except FileNotFoundError:
+                    raise Refused(
+                        f"Could not find {args[0]}. Install it, or correct exe for this model in settings.json"
+                    ) from None
                 try:
                     born = psutil.Process(p.pid).create_time()
                     self.update(t, client=json.dumps([[p.pid, born]]))
@@ -468,7 +504,7 @@ class Factory:
                     p.kill()
                     raise
                 if run in self.cancelled:
-                    raise Refused("Stopped during launch")
+                    raise Refused("Stopped")
                 if agent == "codex":
                     self.codex(p, t, cfg, prompt)
                 elif agent == "antigravity":
@@ -480,7 +516,9 @@ class Factory:
                         p.stdin.write(prompt)
                     self.claude(p, t)
                 if p.wait(timeout=20):
-                    raise Refused("Client exited with an error")
+                    raise Refused(
+                        f"The agent's app closed with an error. See worker-{t['id']}.log in the Tossup profile"
+                    )
         except Exception as exc:
             error = str(exc)
         try:
@@ -488,14 +526,11 @@ class Factory:
         except Exception as exc:  # The task stays Working until Stop succeeds.
             self.active.discard(run)
             with self.board.c.transaction() as db:
-                self.board.log(db, t["id"], "factory", f"{error} {exc}".strip())
+                self.board.log(db, t["id"], "factory", f"Unstopped {error}\n{exc}")
             return
-        try:
-            for request in self.board.c.status():
-                if request["session"] == run:
-                    self.board.c.release(run)
-        except Exception as exc:
-            error = f"{error} Release failed: {exc}".strip()
+        if stopped := run in self.cancelled:
+            error = ""  # It only says that the client closed.
+        error = f"{error}\n{self.release(run, stopped)}".strip()
         if tree is not None:
             for app in self.board.c.apps.values():
                 if hasattr(app, "recordings"):
@@ -505,8 +540,8 @@ class Factory:
                                 t["id"], tree, video["video"], video["marks"]
                             )
                     except Exception as exc:
-                        error = f"{error} Recording collection failed: {exc}".strip()
-        self.board.end(run, error)
+                        error = f"{error}\nCould not attach the recordings: {exc}".strip()
+        self.board.end(run, error, stopped)
         self.active.discard(run)
         self.cancelled.discard(run)
 
@@ -576,10 +611,10 @@ class Factory:
                         self.board.log(db, t["id"], "assistant", "\n".join(texts))
             if e.get("type") == "result":
                 if e.get("is_error"):
-                    raise Refused(e.get("result", "Client error"))
+                    raise Refused(e.get("result") or "Claude reported an error")
                 complete = True
         if not complete:
-            raise Refused("Worker interrupted")
+            raise Refused("The agent's app closed before it finished")
 
     def checked(self, run, items, thread, server, meta):
         """Codex runs a call even if its hook fails. Its prompt does not say which call it is
@@ -619,7 +654,7 @@ class Factory:
                     continue
                 step += 1
                 if "error" in event:
-                    raise Refused(event["error"])
+                    raise Refused(explain(event["error"]))
                 result = event["result"]
                 if i == 1:
                     send(method="initialized")
@@ -742,7 +777,12 @@ class Factory:
                 if (data["threadId"], data["turn"]["id"]) != (thread, turn):
                     continue  # A subagent has its own thread.
                 if data["turn"]["status"] != "completed":
-                    raise Refused(str(data["turn"]))
+                    failure = data["turn"].get("error")
+                    raise Refused(
+                        explain(failure)
+                        if failure
+                        else f"Codex ended its turn early: {data['turn']['status']}"
+                    )
                 p.stdin.close()
                 return
-        raise Refused("Worker interrupted")
+        raise Refused("The agent's app closed before it finished")
