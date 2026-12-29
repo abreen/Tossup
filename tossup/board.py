@@ -182,6 +182,10 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             stage = r["stage"]
             if fields.get("expected_stage", stage) != stage:
                 raise Refused("The task has changed. Reopen it to continue.")
+            if any(r[k] != v for k, v in (fields.get("expected") or {}).items()):
+                raise Refused(
+                    "This task was edited elsewhere. Your draft is kept. Compare it with the current task before saving again."
+                )
             if db.execute(
                 "SELECT 1 FROM requests WHERE phase='switching' AND root=?",
                 (r["tree"],),
@@ -272,6 +276,11 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 stage = "Ready"
             else:
                 raise Refused(action)
+            if action in ("Ready", "Resume") and db.execute(
+                "SELECT 1 FROM tasks t JOIN projects p ON p.name=t.project WHERE t.id=? AND archived",
+                (task,),
+            ).fetchone():
+                raise Refused("Restore this project before scheduling its tasks")
             self.log(db, task, "operator", action + " " + text)
             db.execute("UPDATE tasks SET stage=? WHERE id=?", (stage, task))
 

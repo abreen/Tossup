@@ -305,3 +305,32 @@ def test_interrupted_merge(project):
     board.recover("barrier", "t")
     assert board.tasks()[0]["stage"] == "Review"
     assert p.c.acquire("agent", root, {"device": ""}) == "owned"
+
+
+def test_edit_keeps_another_editors_changes(project):
+    p, root = project
+    b = Board(p.c)
+    i = b.add("lab", "Title", "Brief")
+    seen = dict(title="Title", brief="Brief")
+    b.change(i, "Edit", title="Title", brief="Theirs", expected=seen)
+    for action in ("Edit", "Ready"):
+        with pytest.raises(Refused, match="edited elsewhere"):
+            b.change(i, action, title="Mine", brief="Brief", expected=seen)
+    (task,) = b.tasks()
+    assert (task["title"], task["brief"]) == ("Title", "Theirs")
+    assert task["stage"] == "Backlog"
+    b.change(i, "Ready", title="Mine", expected=dict(seen, brief="Theirs"))
+    assert b.tasks()[0]["title"] == "Mine"
+
+
+def test_archived_project_schedules_nothing(project):
+    p, root = project
+    b = Board(p.c)
+    i = b.add("lab", "Later")
+    p.archive("lab", True)
+    with pytest.raises(Refused, match="Restore"):
+        b.change(i, "Ready", title="Edited")
+    assert b.tasks()[0]["title"] == "Later"
+    b.change(i, "Edit", title="Edited")
+    p.archive("lab", False)
+    b.change(i, "Ready")

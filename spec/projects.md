@@ -13,6 +13,6 @@ Projects are registered in the [tray](tray.md) or on the
 
 ## Archiving
 
-An archived project gets no new tasks, claims or workers. Archiving is refused
-while the project has a reservation, or a task that is neither in the Backlog
-nor Done. Restoring makes it active again.
+An archived project gets no new tasks, claims or workers, and its Backlog cannot
+be queued. Archiving is refused while the project has a reservation, or a task
+that is neither in the Backlog nor Done. Restoring makes it active again.
