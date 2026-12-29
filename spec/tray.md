@@ -18,4 +18,6 @@ The operator waits in the same queue as agents. The operator can hold a
 separate reservation for each app, and can take over an app that is already
 open if its integration supports that.
 
+The tray also shows [notifications](notifications.md) when something changes.
+
 Reservations work without the desktop app. The board and factory need it.

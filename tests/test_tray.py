@@ -4,7 +4,7 @@ import pytest
 
 from tossup.board import Board
 from tossup.core import Refused
-from tossup.tray import Operator, reserve, resume
+from tossup.tray import Operator, reserve, resume, summary
 from tossup.workers import Factory
 
 
@@ -163,3 +163,101 @@ def test_project_boards_and_session_controls(project, monkeypatch):
     with pytest.raises(Refused):
         recover(None)
     assert c.status()[0]["session"] == "owner"
+
+
+def test_factory_and_task_notifications(project):
+    b = Board(project[0].c)
+    f = Factory(b, {})
+    op = Operator(f)
+    first, second = b.add("lab", "First"), b.add("lab", "Second")
+    assert op.changes() == op.changes() == []
+    f.paused = False
+    assert op.changes() == ["Factory resumed"]
+    f.paused = True
+    assert op.changes() == ["Factory paused"]
+
+    def move(*stages, task=first):
+        for stage in stages:
+            with b.c.transaction() as db:
+                db.execute("UPDATE tasks SET stage=? WHERE id=?", (stage, task))
+        return op.changes()
+
+    assert move("Ready") == move("Backlog") == move("Ready") == []
+    assert move("Working") == ["Started: First"]
+    assert move("Backlog") == ["Returned to Backlog: First"]
+    move("Working")
+    assert move("Needs you") == ["Needs you: First"]
+    assert move("Stuck") == ["Stuck: First"]
+    move("Working")
+    assert move("Review") == ["Ready for review: First"]
+    assert move("Merging") == []
+    assert move("Review") == ["Not merged: First"]
+    assert move("Merging") == []
+    assert move("Done") == ["Merged: First"]
+    # What needs the operator comes first.
+    f.paused = False
+    with b.c.transaction() as db:
+        db.execute("INSERT INTO permissions(run,task,request) VALUES('r',?,'{}')", (second,))
+    assert move("Working", task=second) == [
+        "Permission needed: Second",
+        "Factory resumed",
+        "Started: Second",
+    ]
+    assert op.changes() == []
+
+
+def test_reservation_notifications(project):
+    p, root = project
+    c = p.c
+    b = Board(c)
+    op = Operator(Factory(b, {}))
+    task = b.add("lab", "Build")
+    with c.transaction() as db:
+        db.execute("UPDATE tasks SET stage='Working',run='worker' WHERE id=?", (task,))
+    assert op.changes() == []
+    want = {"device": ""}
+    c.acquire("agent", root, want)
+    assert op.changes() == ["device: in use by main"]
+    with c.operation("agent", "device"):
+        assert op.changes() == []
+    assert op.changes() == []
+    c.acquire("worker", root, want)
+    assert op.changes() == []
+    c.release("agent")
+    assert op.changes() == []  # The worker is about to take it.
+    c.acquire("worker", root, want)
+    reserve(c, root, want)
+    assert op.changes() == ["device: in use by Build"]
+    c.release("worker")
+    resume(c, c.status(tickets=True)[0])
+    assert op.changes() == ["device: ready for you"]
+    c.release("operator:device")
+    assert op.changes() == ["device: free"]
+    # The same session again, between two looks.
+    c.acquire("agent", root, want)
+    op.changes()
+    c.release("agent")
+    c.acquire("agent", root, want)
+    assert op.changes() == ["device: in use by main"]
+    c.begin("agent", "app", "call", root, turn="1")
+    assert op.changes() == []
+    c.interrupted("agent", "", "2")
+    assert op.changes() == ["device: needs recovery"]
+    c.finish("agent", "app", "call")
+    assert op.changes() == []
+    with pytest.raises(RuntimeError):
+        with c.operation("agent", "device"):
+            raise RuntimeError("lost")
+    assert op.changes() == ["device: needs recovery"]
+    assert op.changes() == []
+
+
+def test_notification_fits_windows():
+    units = lambda text: len(text.encode("utf-16-le")) // 2
+    assert summary(["One", "Two\nlines"]) == "One\nTwo lines"
+    assert units(summary(["\U0001f600" * 200])) <= 255
+    for lines in (["\U0001f600" * 200] * 5, ["x" * 200] * 12, [f"Line {i}" for i in range(60)]):
+        text = summary(lines)
+        shown = text.split("\n")
+        assert units(text) <= 255
+        assert shown[-1] == f"and {len(lines) - len(shown) + 1} more"

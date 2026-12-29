@@ -120,6 +120,23 @@ def form(title, fields):
     return result
 
 
+def summary(lines):
+    """One notification. Windows allows 255 UTF-16 units, and pystray fails on more."""
+
+    def fits(text):
+        return len(text.encode("utf-16-le")) <= 2 * 255
+
+    # A title can be long or have line breaks. The first line always fits.
+    lines = [" ".join(line.split()) for line in lines]
+    lines = [line if len(line) <= 100 else line[:99] + "…" for line in lines]
+    for count in range(len(lines), 1, -1):
+        rest = len(lines) - count
+        text = "\n".join(lines[:count] + ([f"and {rest} more"] if rest else []))
+        if fits(text):
+            return text
+    return "\n".join(lines[:1] + ([f"and {len(lines) - 1} more"] if lines[1:] else []))
+
+
 class Operator:
     def __init__(self, factory):
         self.factory = factory
@@ -128,6 +145,7 @@ class Operator:
         self.discovery_error = ""
         self.loop_error = ""
         self.jobs = set()
+        self.seen = None
         self.lock = threading.Lock()
 
     def background(self, fn, key=None):
@@ -160,6 +178,73 @@ class Operator:
         for row in self.c.status(tickets=True):
             if row["session"].startswith("operator:") and row["phase"] == "queued":
                 self.background(lambda r=row: resume(self.c, r), row["ticket"])
+
+    def changes(self):
+        """What changed since the last call, for a notification. Other processes change
+        reservations, so only the database shows them all."""
+        with self.c.transaction() as db:
+            requests = {
+                r["ticket"]: dict(r, targets=json.loads(r["targets"]))
+                for r in db.execute(
+                    "SELECT *,EXISTS(SELECT 1 FROM calls c WHERE c.session=requests.session AND c.interrupted) AS interrupted"
+                    " FROM requests WHERE phase NOT IN ('merging','switching') ORDER BY rowid"
+                )
+            }
+            tasks = {
+                r["id"]: dict(r) for r in db.execute("SELECT id,title,stage,run FROM tasks")
+            }
+            asked = dict(
+                db.execute("SELECT id,task FROM permissions WHERE decision IS NULL").fetchall()
+            )
+        paused = self.factory.paused
+        before, self.seen = self.seen, (paused, requests, tasks, asked)
+        if before is None:
+            return []
+        was_paused, old_requests, old_tasks, old_asked = before
+        urgent, routine = [], []
+        if paused != was_paused:
+            routine.append("Factory paused" if paused else "Factory resumed")
+        for i, task in asked.items():
+            if i not in old_asked and task in tasks:
+                urgent.append(f"Permission needed: {tasks[task]['title']}")
+        for i, task in tasks.items():
+            stage, old = task["stage"], old_tasks.get(i, {}).get("stage")
+            if stage == old:
+                continue
+            if stage in ("Needs you", "Stuck"):
+                urgent.append(f"{stage}: {task['title']}")
+            elif stage == "Review":
+                label = "Not merged" if old == "Merging" else "Ready for review"
+                urgent.append(f"{label}: {task['title']}")
+            elif stage in ("Working", "Done"):
+                label = "Started" if stage == "Working" else "Merged"
+                routine.append(f"{label}: {task['title']}")
+            elif stage == "Backlog" and old == "Working":
+                routine.append(f"Returned to Backlog: {task['title']}")
+
+        def held(r):
+            return bool(r) and r["phase"] in ("owned", "busy", "releasing")
+
+        def stuck(r):
+            return bool(r) and bool(r["phase"] == "recovery" or r["interrupted"])
+
+        workers = {t["run"]: t["title"] for t in tasks.values() if t["run"]}
+        for ticket, r in requests.items():
+            old, names = old_requests.get(ticket), ", ".join(r["targets"])
+            if stuck(r) and not stuck(old):
+                urgent.append(f"{names}: needs recovery")
+            if held(r) and not held(old):
+                if r["session"].partition(":")[0] == "operator":
+                    routine.append(f"{names}: ready for you")
+                else:
+                    who = workers.get(r["session"]) or Path(r["root"]).name
+                    routine.append(f"{names}: in use by {who}")
+        wanted = {name for r in requests.values() for name in r["targets"]}
+        for ticket, r in old_requests.items():
+            if ticket not in requests and held(r):
+                if free := [name for name in r["targets"] if name not in wanted]:
+                    routine.append(f"{', '.join(free)}: free")
+        return urgent + routine
 
     def action(self, label, fn, enabled=True):
         return Item(label, lambda: self.background(fn), enabled=enabled)

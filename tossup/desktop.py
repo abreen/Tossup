@@ -15,7 +15,7 @@ from starlette.routing import Route
 
 from .board import EVIDENCE, Board
 from .core import Refused
-from .tray import Operator, board_icon
+from .tray import Operator, board_icon, summary
 from .workers import Factory
 
 
@@ -237,6 +237,8 @@ def desktop(home, c, settings):
                 operator.pump()
                 factory.pump()
                 icon.update_menu()
+                if lines := operator.changes():
+                    icon.notify(summary(lines))
                 operator.loop_error = ""
             except Exception as error:  # A busy database must not stop the queue.
                 operator.loop_error = f"Retrying after an error: {error}"

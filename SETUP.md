@@ -111,6 +111,8 @@ Agents use three Tossup tools:
 
 Ending a session also releases its apps, except in Antigravity. To use an app yourself, choose **Reservations > Reserve** in the tray. You wait in the same queue.
 
+Tossup shows a Windows notification when an app changes hands or needs you, and when tasks or the factory change. To mute them, open **System > Notifications** in Windows Settings. They are listed there as Python.
+
 ## Connect your agents
 
 Repeat this whenever `servers` or `native` changes, and after updating Tossup. To update, quit Tossup, pull, and run `setup.ps1` again. Replace the old Tossup hooks instead of keeping both, or every app call is refused. These commands print the entries to add and change nothing:
