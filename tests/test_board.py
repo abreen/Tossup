@@ -6,6 +6,7 @@ import pytest
 
 from tossup import board, workers
 from tossup.board import Board
+from tossup.cli import hook
 from tossup.core import Refused
 from tossup.projects import git
 
@@ -109,9 +110,10 @@ def test_discard_keeps_its_task_from_resuming(project, monkeypatch):
     assert tried and not tree.exists() and not b.tasks()
 
 
-@pytest.mark.parametrize("stopped", [True, False])
-def test_worker_with_an_open_call(project, monkeypatch, stopped):
-    """Stopping a client does not stop the application. Finishing proves its calls returned."""
+@pytest.mark.parametrize("ended", ["finished", "stopped", "left a subagent's call"])
+def test_worker_with_an_open_call(project, monkeypatch, ended):
+    """Only a finished turn proves that its own calls returned, not that the client exited."""
+    stopped, kept = ended == "stopped", ended != "finished"
     p, _ = project
     b = Board(p.c)
     settings = dict(
@@ -130,7 +132,11 @@ def test_worker_with_an_open_call(project, monkeypatch, stopped):
         env = options["env"]
         session, tree = env["TOSSUP_SESSION"], env["TOSSUP_ROOT"]
         p.c.acquire(session, tree, {"device": ""})
-        p.c.begin(session, "app", "edit", tree)
+        agent = "child" if ended.startswith("left") else ""
+        p.c.begin(session, "app", "edit", tree, agent, "turn")
+        if not stopped:
+            sent = dict(hook_event_name="Stop", session_id="s", prompt_id="turn")
+            hook(p.c, sent, session)
         return popen([sys.executable, "-c", code], **options)
 
     monkeypatch.setattr(workers.subprocess, "Popen", client)
@@ -139,13 +145,14 @@ def test_worker_with_an_open_call(project, monkeypatch, stopped):
     f.pump()
     until = time.monotonic() + 20
     while f.active and time.monotonic() < until:
-        if stopped and f.running:
+        if stopped and b.tasks()[0]["client"]:
             f.stop(b.tasks()[0]["id"])
         time.sleep(0.05)
     assert not f.active
-    assert [r["active"] for r in p.c.status()] == [1] * stopped
+    assert [r["active"] for r in p.c.status()] == [1] * kept
+    assert b.tasks()[0]["stage"] == ("Stuck" if kept else "Needs you")
     other = p.c.acquire("other", project[1], {"device": ""})
-    assert other == ("queued" if stopped else "owned")
+    assert other == ("queued" if kept else "owned")
 
 
 def test_merge_beside_untracked_files(project):
@@ -210,6 +217,7 @@ def test_sections(project, tmp_path):
     kept = b.add("lab", "Kept")
     with p.c.transaction() as db:
         db.execute("ALTER TABLE tasks DROP COLUMN section")
+        db.execute("ALTER TABLE tasks DROP COLUMN client")
         db.execute("DROP TABLE sections")
     b = Board(p.c)
     (tmp_path / "other").mkdir()

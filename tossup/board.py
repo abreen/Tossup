@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 r["name"] == "section" for r in db.execute("PRAGMA table_info(tasks)")
             ):
                 db.execute("ALTER TABLE tasks ADD COLUMN section INTEGER")
+            # The run's process ID and creation time, to find it after Tossup restarts.
+            if not any(
+                r["name"] == "client" for r in db.execute("PRAGMA table_info(tasks)")
+            ):
+                db.execute("ALTER TABLE tasks ADD COLUMN client TEXT DEFAULT ''")
             # Preserve outstanding limits from the original single-window schema.
             if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage'"
@@ -288,7 +293,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             ):
                 model = r["model"] or settings.get("default_model", "")
                 cfg = models.get(model)
-                if not cfg or not cfg.get("enabled"):
+                if not cfg or cfg.get("enabled") is not True:
                     continue
                 if cfg["agent"] in blocked:
                     continue
@@ -308,7 +313,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                     if candidate:
                         recycle = dict(candidate)
                 db.execute(
-                    "UPDATE tasks SET stage='Working',model=?,run=?,report='' WHERE id=?",
+                    "UPDATE tasks SET stage='Working',model=?,run=?,report='',client='' WHERE id=?",
                     (model, run, r["id"]),
                 )
                 return dict(r, run=run, model=model, stage="Working", recycle=recycle)

@@ -18,6 +18,8 @@ the same agent, in the same turn, does either of these:
 - Makes another call to Tossup, because clients run those in order
 - Finishes the turn
 
+A [worker](workers.md) that closes proves nothing more than this.
+
 ## Interrupted calls
 
 Stopping a turn, or closing the client, does not prove that the app stopped

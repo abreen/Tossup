@@ -304,7 +304,8 @@ class Operator:
             )
 
         def toggle():
-            f.paused = not f.paused
+            with f.lock:
+                f.paused = not f.paused
 
         projects = f.board.projects.list()
         if len(projects) > 1:

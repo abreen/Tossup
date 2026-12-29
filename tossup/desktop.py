@@ -250,8 +250,7 @@ def desktop(home, c, settings):
         webbrowser.open(f"http://127.0.0.1:{port}/?{query}#{key}")
 
     def quit_app(icon):
-        if factory.active or operator.jobs - {"discover"}:
-            factory.paused = True
+        if factory.pause() or operator.jobs - {"discover"}:
             icon.notify("Finish active work before quitting")
             return
         server.should_exit = True
