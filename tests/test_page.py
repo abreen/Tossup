@@ -920,6 +920,12 @@ def test_stuck_task_returns_to_the_queue(tossup):
     page.get_by_role("button", name="Add to queue", exact=True).click()
     page.locator("#task").wait_for(state="hidden")
     assert tossup.order("Ready") == [plain]
+    tossup.sql("UPDATE tasks SET stage='Stuck' WHERE id=?", plain)
+    page.locator("#waiting .card", has_text="Plain").click()
+    page.locator("#log .event", has_text="You added the task to the queue").wait_for()
+    assert page.locator("#log .quote").count() == 0
+    page.keyboard.press("Escape")
+    tossup.sql("UPDATE tasks SET stage='Ready' WHERE id=?", plain)
     page.locator("#waiting .card", has_text="Told").click()
     page.get_by_label("Instructions (optional)").fill("Try again")
     page.get_by_role("button", name="Add to queue", exact=True).click()
