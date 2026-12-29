@@ -146,7 +146,8 @@ def test_worker_with_an_open_call(project, monkeypatch, ended):
     f.pump()
     until = time.monotonic() + 20
     while f.active and time.monotonic() < until:
-        if stopped and b.tasks()[0]["client"]:
+        # Once its client has gone, another Stop could come after the run has ended.
+        if stopped and json.loads(b.tasks()[0]["client"] or "[]"):
             f.stop(b.tasks()[0]["id"])
         time.sleep(0.05)
     assert not f.active
