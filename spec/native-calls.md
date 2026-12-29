@@ -18,6 +18,16 @@ the same agent, in the same turn, does either of these:
 - Makes another call to Tossup, because clients run those in order
 - Finishes the turn
 
+This never settles an interrupted call, or one that started after the report
+did.
+
+## Reused IDs
+
+A call is refused if its ID belongs to one that is still unfinished. A late
+report about an earlier call does not end a newer one with the same ID. Codex
+names the turn in each report, and it must match. Claude Code names only its
+latest prompt, so there Tossup compares when the report and the call began.
+
 ## Interrupted calls
 
 Stopping a turn, or closing the client, does not prove that the app stopped

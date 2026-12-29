@@ -187,3 +187,57 @@ def test_companions(tmp_path):
     with pytest.raises(Refused):
         c.begin("a", "other", "x", tmp_path)
     assert c.acquire("b", tmp_path, {"quiet": ""}) == "queued"
+
+
+@pytest.mark.parametrize("change", ["recovered", "settled"])
+def test_call_changed_during_its_check(tmp_path, change):
+    """The check must neither pass without its record nor remove a newer one."""
+
+    class App:
+        busy = False
+
+        def prepare(self, *args):
+            pass
+
+        def verify(self, *args):
+            if self.busy:
+                return
+            self.busy = True
+            if change == "settled":
+                c.settle("s", "", "turn")
+                return
+            c.reconcile("s", c.status(tickets=True)[0]["ticket"])
+            c.acquire("s", tmp_path, {"a": ""})
+            c.begin("s", "x", "1", tmp_path, turn="turn")
+
+    c = Coordinator(tmp_path / "db", {"x": "a"}, {"a": App()})
+    c.acquire("s", tmp_path, {"a": ""})
+    with pytest.raises(Refused):
+        c.begin("s", "x", "1", tmp_path, turn="turn")
+    assert c.status()[0]["active"] == (change == "recovered")
+
+
+def test_upgrade_keeps_interrupted_calls(tmp_path):
+    import sqlite3
+
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c.acquire("s", tmp_path, {"device": ""})
+    db = sqlite3.connect(tmp_path / "db")
+    with db:
+        db.executescript("""
+            DROP TABLE calls;
+            CREATE TABLE calls(session TEXT, id TEXT, server TEXT, agent TEXT DEFAULT '', turn TEXT DEFAULT '', PRIMARY KEY(session,id));
+            INSERT INTO calls VALUES('s','1','app','','interrupted');
+            INSERT INTO calls VALUES('s','2','app','','');
+        """)
+    db.close()
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    assert "Recover" in c.status()[0]["reason"]
+    for turn in ("interrupted", "", "later"):
+        c.settle("s", "", turn)
+    c.settle("s", "other")
+    assert c.status()[0]["active"] == 2
+    c.settle("s")  # Everything that was not interrupted
+    assert c.status()[0]["active"] == 1
+    c.finish("s", "app", "1", turn="first")
+    c.release("s")

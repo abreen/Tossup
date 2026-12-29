@@ -7,11 +7,12 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from pathlib import Path
 
 import psutil
 
-from .cli import tool_name
+from .cli import check_servers, tool_name
 from .core import Refused
 from .projects import COMMON, git
 
@@ -25,10 +26,13 @@ def interpreter():
 
 
 def hooks(client, settings, home):
-    command = f'"{interpreter()}" -m tossup.cli hook "{home}"'
+    check_servers(settings["servers"], client)
+    # Isolated, so a project cannot supply its own tossup package.
+    command = f'"{interpreter()}" -I -m tossup.cli hook "{home}"'
     if client == "codex" and os.name == "nt":
         command = "& " + command
     if client == "antigravity":
+        command += " antigravity"  # Even an unreadable event needs its kind of answer.
         names = "|".join(map(tool_name, ["tossup", *settings["servers"]]))
         run = [dict(type="command", command=command, timeout=60)]
         tools = [dict(matcher=f"^(call_mcp_tool|mcp_({names})_.*)$", hooks=run)]
@@ -42,6 +46,8 @@ def hooks(client, settings, home):
     result = {k: [dict(matcher=f"^mcp__({names})__", hooks=run)] for k in events}
     # Codex allows a session end hook three seconds. The release continues without it.
     end = dict(run[0], timeout=3) if client == "codex" else run[0]
+    if client == "claude":  # Only it can refuse a call when the hook itself fails.
+        result["PreToolUse"][0]["hooks"] = [dict(run[0], onFailure="block")]
     result["SessionEnd"] = [dict(hooks=[end])]
     result["Stop"] = result["SubagentStop"] = [dict(hooks=run)]
     return result
@@ -120,14 +126,28 @@ def worker_tools(api, board, key, root):
 
 def toml(value):
     if isinstance(value, dict):
-        return (
-            "{"
-            + ",".join(json.dumps(k) + "=" + toml(v) for k, v in value.items())
-            + "}"
-        )
+        return "{" + ",".join(toml(k) + "=" + toml(v) for k, v in value.items()) + "}"
     if isinstance(value, list):
         return "[" + ",".join(map(toml, value)) + "]"
-    return json.dumps(value)
+    # TOML has no surrogate pairs, unlike JSON.
+    return re.sub(
+        r"[^\x00-\x7e]",
+        lambda m: f"\\U{ord(m[0]):08X}",
+        json.dumps(value, ensure_ascii=False),
+    )
+
+
+def toml_key(name):
+    return name if re.fullmatch(r"[a-zA-Z0-9_-]+", name) else toml(name)
+
+
+def toml_item(name, value, equals=" = "):
+    text = toml(value)
+    try:
+        tomllib.loads("value = " + text)
+    except tomllib.TOMLDecodeError as error:
+        raise Refused(f"Codex cannot read {name} in native: {error}") from None
+    return name + equals + text
 
 
 def native_servers(settings, agent, home):
@@ -135,13 +155,18 @@ def native_servers(settings, agent, home):
     if set(servers) - settings["servers"].keys():
         raise Refused("Map native servers before use")
     servers["tossup"] = dict(
-        command=interpreter(), args=["-m", "tossup.cli", "mcp", str(home)]
+        command=interpreter(), args=["-I", "-m", "tossup.cli", "mcp", str(home)]
     )
     if agent == "claude":
         for cfg in servers.values():
             if "url" in cfg:
                 cfg.setdefault("type", "http")
     elif agent == "codex":
+        for name in servers:
+            if not re.fullmatch(r"[a-zA-Z0-9_:@/.-]+", name):
+                raise Refused(
+                    f'Rename the server "{name}" to use it in Codex, which allows only letters, digits and _:@/.- in names'
+                )
         for cfg in servers.values():  # Opening an application can include a build.
             cfg.setdefault("tool_timeout_sec", 3600)
     elif agent == "antigravity":
@@ -166,10 +191,10 @@ def client_config(settings, agent, home):
         }
         return json.dumps(files, indent=2)
     lines = ["[hooks]"]
-    lines += [f"{k} = {toml(v)}" for k, v in hooks(agent, settings, home).items()]
+    lines += [toml_item(k, v) for k, v in hooks(agent, settings, home).items()]
     for name, cfg in servers.items():
-        lines += ["", f"[mcp_servers.{name}]"]
-        lines += [f"{k} = {toml(v)}" for k, v in cfg.items()]
+        lines += ["", f"[mcp_servers.{toml_key(name)}]"]
+        lines += [toml_item(toml_key(k), v) for k, v in cfg.items()]
     return "\n".join(lines)
 
 
@@ -197,6 +222,9 @@ def connections(settings, agent, home):
             "--mcp-config",
             json.dumps(dict(mcpServers=servers)),
         ]
+    if dotted := [name for name in servers if "." in name]:
+        # Its command line splits names at each dot, even inside quotes.
+        raise Refused(f'Rename the server "{dotted[0]}" to use it in Codex workers')
     servers["tossup"]["env_vars"] = ["TOSSUP_HOME", "TOSSUP_ROOT", "TOSSUP_SESSION"]
     flags = []
     for section, items in [
@@ -204,7 +232,7 @@ def connections(settings, agent, home):
         ("mcp_servers", servers),
     ]:
         for k, v in items.items():
-            flags.extend(["-c", f"{section}.{k}={toml(v)}"])
+            flags.extend(["-c", toml_item(f"{section}.{k}", v, "=")])
     return flags
 
 
