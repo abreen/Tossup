@@ -1,5 +1,5 @@
 import { type Attachment, type Board, type Entry, type Permission, type Section, type Tab, type Task, tabs, placeOf, sectioned, waitingOrder,
-  waitingKind, moved, projectColor, report, stuckReason, wasStopped, submittedReport, elapsed, cardText, explain, historyItems, finishedGroups, wokeAt } from "./board";
+  waitingKind, moved, projectColor, report, stuckReason, backlogProblem, wasStopped, submittedReport, elapsed, cardText, explain, historyItems, finishedGroups, wokeAt } from "./board";
 import { carousel } from "./carousel";
 import { button, byId, el } from "./dom";
 import { CardDrag, type Drop } from "./drag";
@@ -344,12 +344,14 @@ function place(drop: Drop) {
   signature = "";
   render();
   void change(drop.from === drop.to ? "Place" : drop.to,
-    { task: drop.id, project_index: drop.index, section: drop.section, expected_stage: drop.from }, () => {}, text => {
-      if (!text) return;
-      refused = { key: "task " + drop.id, text };
-      board = { ...board!, tasks: from };
-      render();
-    });
+    { task: drop.id, project_index: drop.index, section: drop.section, expected_stage: drop.from },
+    files => files && stay("Open this task and choose Move to Backlog. It has files to confirm first."), stay);
+  function stay(text: string) {
+    if (!text) return;
+    refused = { key: "task " + drop.id, text };
+    board = { ...board!, tasks: from };
+    render();
+  }
 }
 
 // ---- Sections
@@ -791,13 +793,14 @@ function drawEditor(task: Task | null, entries: Entry[]) {
   const { box, input: brief } = textArea("description", keys[1], task?.brief);
   brief.maxLength = 20000;
 
-  function send(op: string) {
+  function send(op: string, confirmed?: string[]) {
     const fields = { title: title.value.trim(), brief: brief.value };
     const sent = [title.value, brief.value], saved = [fields.title, fields.brief];
     let added = false, problem = "", answered = false;
     const say = (text: string) => refuse(text, op === "Edit" || queued ? undefined : panel.querySelector(".next-step"));
-    void change(task ? op : "Add", task ? { task: id, expected_stage: task.stage, expected: { title: writtenOver(keys[0], task.title), brief: writtenOver(keys[1], task.brief) }, ...fields }
-      : { ...fields, project, ...(op === "Ready" && { queue: true }) }, () => {
+    void change(task ? op : "Add", task ? { task: id, expected_stage: task.stage, expected: { title: writtenOver(keys[0], task.title), brief: writtenOver(keys[1], task.brief) }, ...fields, ...(confirmed && { confirmed }) }
+      : { ...fields, project, ...(op === "Ready" && { queue: true }) }, (files: string[] | null) => {
+      if (files) return askFiles(files, () => send(op, files));
       const later = [title.value, brief.value];
       keys.forEach((key, i) => {
         drafts.delete(key);
@@ -837,7 +840,7 @@ function drawEditor(task: Task | null, entries: Entry[]) {
     save.disabled = !changed || !title.value.trim();
     move.disabled = !title.value.trim() || !queued && archived;
     if (!queued) move.textContent = task && changed ? "Save and add to queue" : "Add to queue";
-    else move.replaceChildren(changed ? el("span", "Save and ") : "", el("b", changed ? "move" : "Move"), el("span", " to Backlog"));
+    else move.replaceChildren(...backlogLabel(changed));
   };
   title.addEventListener("input", check);
   brief.addEventListener("input", check);
@@ -871,14 +874,25 @@ function drawEditor(task: Task | null, entries: Entry[]) {
   if (!task) title.focus({ preventScroll: true });
 }
 
+/** Discard and Move to Backlog remove the worktree. Files that Git ignores there are confirmed first. */
+function removeWorktree(op: "Discard" | "Backlog", task: Task, confirmed?: string[]) {
+  void change(op, { task: task.id, confirmed, expected_stage: task.stage }, (files: string[] | null) => {
+    if (files) return askFiles(files, () => removeWorktree(op, task, files));
+    for (const words of [":reply", ":return"]) drafts.delete(task.id + words);
+    closeTask();
+  }, refuse);
+}
+
+function askFiles(files: string[], accept: () => void) {
+  ask("Delete these files too?", "Delete files", accept, { danger: true, files });
+}
+
 function discardButton(task: Task) {
-  function submit(confirmed?: string[]) {
-    void change("Discard", { task: task.id, confirmed, expected_stage: task.stage }, (files: string[] | null) => {
-      if (files) ask("Delete these files too?", "Delete files", () => submit(files), { danger: true, files });
-      else closeTask();
-    }, refuse);
-  }
-  return confirmButton("Discard…", "Discard", "task " + task.id, () => submit());
+  return confirmButton("Discard…", "Discard", "task " + task.id, () => removeWorktree("Discard", task));
+}
+
+function backlogLabel(changed = false) {
+  return [changed ? el("span", "Save and ") : "", el("b", changed ? "move" : "Move"), el("span", " to Backlog")];
 }
 
 function section(heading: string, text: string) {
@@ -898,6 +912,13 @@ function quote(heading: string, text: string | Node, mine = false) {
 
 /** What the agent of a stuck task asked before something went wrong. */
 const askedFirst = (task: Task) => task.report?.startsWith("Needs you ") ? report(task) : "";
+
+/** What the agent asked, or its reason for giving the task back and what keeps it out of the Backlog. */
+function questionText(task: Task): string {
+  const problem = backlogProblem(task);
+  return [report(task), problem && "Tossup could not move this task to the Backlog. " + problem].filter(Boolean).join("\n\n")
+    || "The agent finished without a question or a report. Its last messages are in the history.";
+}
 
 /** Why a stuck task needs the operator, and what to do about it. */
 function stuckText(task: Task): string {
@@ -978,6 +999,12 @@ function drawTask(task: Task, entries: Entry[]) {
     actions.push(discardButton(task));
   }
 
+  if (!task.run && ["Needs you", "Stuck", "Review"].includes(stage)) {
+    const move = button("", "", () => removeWorktree("Backlog", task));
+    move.append(...backlogLabel());
+    actions.push(move);
+  }
+
   if (permission) {
     const view = permissionView(task, permission, actions, act);
     content.push(...view.content);
@@ -989,7 +1016,7 @@ function drawTask(task: Task, entries: Entry[]) {
     const check = () => send.disabled = question && !words.value.trim();
     words.addEventListener("input", check);
     check();
-    main.push(question ? quote("Question", report(task) || "The agent finished without a question or a report. Its last messages are in the history.")
+    main.push(question ? quote("Question", questionText(task))
       : quote(waitingKind(task), stuckText(task)));
     if (!question && askedFirst(task)) main.push(quote("Question", askedFirst(task)));
     reply = { heading: question ? "Your answer" : "Instructions (optional)", box, input: words };

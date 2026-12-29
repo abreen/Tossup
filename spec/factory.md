@@ -22,9 +22,10 @@ Each task gets its own [worktree](worktrees.md) and a [worker](workers.md).
 | Submitted, with everything committed | Review |
 | Submitted, with uncommitted changes | Stuck |
 | Asked a question, or stopped without reporting | Needs you |
-| Returned the task | Backlog |
+| Returned the task | Backlog, or Needs you if its [worktree could not be freed](worktrees.md#back-to-the-backlog) |
 | Failed, was stopped, or kept a reservation | Stuck |
 
 The worker's reservation is released when it ends. Answering a question or
 sending work back puts the task at Ready again. The next worker continues the
-same conversation in the same worktree.
+same conversation in the same worktree. A task that went
+[back to the Backlog](worktrees.md#back-to-the-backlog) starts a new one.

@@ -9,9 +9,9 @@ a tab returns to the board.
 | Backlog | Edit, add to the queue, delete or [discard](worktrees.md#discard) |
 | Ready | Edit, move to the Backlog, delete |
 | Working | Stop |
-| Needs you | The question and a reply |
-| Stuck | [What happened](#stuck), add to the queue with optional instructions, [discard](worktrees.md#discard) |
-| Review | The report, [merge](merging.md), send back, [discard](worktrees.md#discard) |
+| Needs you | The question and a reply, [move to the Backlog](worktrees.md#back-to-the-backlog) |
+| Stuck | [What happened](#stuck), add to the queue with optional instructions, move to the Backlog, discard |
+| Review | The report, [merge](merging.md), send back, move to the Backlog, [discard](worktrees.md#discard) |
 | Done | The report, discard |
 
 A reply, instructions or a reason for denial is written beside the button that

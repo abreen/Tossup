@@ -653,6 +653,61 @@ def test_discard_and_stop_confirm_in_their_own_buttons(tossup, width, stage, wor
     assert button.inner_text() == word + "…" and page.locator("#task").is_visible()
 
 
+@pytest.mark.parametrize("width", [360, 1440])
+@pytest.mark.parametrize("stage", ["Needs you", "Stuck", "Review"])
+def test_move_to_backlog(tossup, width, stage):
+    number, = tossup.add(stage, "One")
+    page = tossup.open(width=width)
+    page.locator("#waiting .card, .card:visible").first.click()
+    page.locator(".bar button", has_text="Move").wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    left, right = page.locator(".bar button").evaluate_all(
+        "all => [Math.min(...all.map(b => b.getBoundingClientRect().left)), Math.max(...all.map(b => b.getBoundingClientRect().right))]")
+    assert left >= 0 and right <= width
+    page.locator(".bar button", has_text="Move").click()
+    page.locator("#task").wait_for(state="hidden")
+    assert tossup.order("Backlog") == [number]
+
+
+def test_move_to_backlog_confirms_ignored_files(tossup, monkeypatch):
+    number, = tossup.add("Ready", "One")
+    sent = []
+    tossup.sql("UPDATE tasks SET tree='gone' WHERE id=?", number)
+
+    def asks(task, confirmed=None, move=None, run=""):
+        sent.append(confirmed)
+        if confirmed != ["Saved/"]:
+            return ["Saved/"]
+        with tossup.board.c.transaction() as db:
+            move(db)
+
+    monkeypatch.setattr(tossup.board, "park", asks)
+    page = tossup.open()
+    tossup.queue(True)
+    page.locator("#next .card").click()
+    page.locator(".bar button", has_text="Move").click()
+    page.locator(".decision .files").wait_for()
+    assert page.locator(".decision .files").inner_text() == "Saved/" and tossup.order("Ready") == [number]
+    page.locator("#yes").click()
+    page.locator("#task").wait_for(state="hidden")
+    assert sent == [None, ["Saved/"]] and tossup.order("Backlog") == [number]
+
+
+def test_task_given_back_says_why_it_is_not_in_the_backlog(tossup):
+    number, = tossup.add("Needs you", "One")
+    with tossup.board.c.transaction() as db:
+        tossup.board.log(db, number, "worker", "Backlog Too vague")
+        tossup.board.log(db, number, "factory", "Needs you The worktree has uncommitted edits.")
+    page = tossup.open()
+    assert "Question" in page.locator(".card:visible").first.inner_text()
+    page.locator(".card:visible").first.click()
+    words = page.locator(".body .quote").first
+    words.wait_for()
+    assert "Too vague" in words.inner_text() and "uncommitted edits" in words.inner_text()
+    assert page.get_by_role("button", name="Reply").is_visible()
+    assert page.locator(".bar button", has_text="Move").is_visible()
+
+
 def test_queue_shows_its_edge_until_a_card_is_carried_there(tossup):
     (task, *_) = tossup.add("Backlog", *"ABCDEF")
     page = tossup.open()

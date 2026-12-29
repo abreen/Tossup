@@ -101,7 +101,7 @@ def test_discard_keeps_its_task_from_resuming(project, monkeypatch):
 
     def git_during_discard(folder, *args):
         if args[:2] == ("worktree", "remove"):
-            with pytest.raises(Refused, match="discarded"):
+            with pytest.raises(Refused, match="removing"):
                 b.change(i, "Resume")
             tried.append(1)
         return run(folder, *args)
@@ -561,21 +561,32 @@ b.discard(int(sys.argv[2]), ["Intermediate/"])
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows keeps open files")
-def test_discard_resumes_after_an_open_file(project):
-    import shutil
-
+@pytest.mark.parametrize("held", ["file", "folder"])
+@pytest.mark.parametrize("action", ["discard", "move"])
+def test_worktree_in_use_is_left_whole(project, held, action):
     p, root = project
     b = Board(p.c)
     i, tree = finished(b, p, root)
-    with (tree / "one.bin").open("rb"):
-        with pytest.raises(Refused):
+    before = b.tasks()
+
+    def remove():
+        if action == "discard":
             b.discard(i, ["Intermediate/"])
-    assert (tree / "one.bin").exists() and b.tasks()
-    with pytest.raises(Refused, match="no longer a worktree"):
-        b.discard(i, ["Intermediate/"])
-    shutil.rmtree(tree)
-    b.discard(i)
-    assert not b.tasks()
+        else:
+            b.change(i, "Backlog", confirmed=["Intermediate/"])
+
+    code = "import sys; f = len(sys.argv) > 1 and open(sys.argv[1]); print(1, flush=True); sys.stdin.read()"
+    args = [sys.executable, "-c", code] + [str(tree / "one.bin")] * (held == "file")
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with subprocess.Popen(args, cwd=tree if held == "folder" else root, **pipes) as holder:
+        holder.stdout.readline()
+        with pytest.raises(Refused, match="still using"):
+            remove()
+        assert b.tasks() == before and not p.c.status()
+        assert (tree / "Intermediate/cache").exists() and git(tree, "status", "--porcelain") == ""
+        holder.stdin.close()
+    remove()
+    assert not tree.exists()
 
 
 def test_discard_refuses_a_moved_worktree(project):
@@ -617,10 +628,10 @@ def test_start_interrupted_before_recording_its_worktree(project, monkeypatch, r
     made = trees[task["id"]]
     assert made and list(trees.values()).count(made) == 1
     b.change(task["id"], "Resume")
-    b.change(task["id"], "Backlog")
     with pytest.raises(Refused, match="Discard"):
         b.change(task["id"], "Delete")
-    b.discard(task["id"], ["Intermediate/"])
+    b.change(task["id"], "Backlog", confirmed=["Intermediate/"])
+    b.change(task["id"], "Delete")
     assert len(git(root, "worktree", "list").splitlines()) == 1
 
 
@@ -685,6 +696,169 @@ def test_deleted_tasks_leave_nothing(project):
             b.discard(kept)
         assert list(stored.iterdir()) == [held]
         assert not b.tasks()
+
+
+@pytest.mark.parametrize("stage", ["Review", "Needs you", "Stuck", "Ready"])
+def test_backlog_frees_the_worktree_and_keeps_the_branch(project, stage):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    with p.c.transaction() as db:
+        db.execute("UPDATE tasks SET stage=?,conversation='old'", (stage,))
+    branch = b.tasks()[0]["branch"]
+    (tree / "stray").write_text("unsaved")
+    with pytest.raises(Refused, match="uncommitted edits"):
+        b.change(i, "Backlog")
+    assert b.tasks()[0]["stage"] == stage and (tree / "stray").exists()
+    (tree / "stray").unlink()
+    assert b.change(i, "Backlog") == ["Intermediate/"]
+    assert b.tasks()[0]["stage"] == stage and tree.exists()
+    assert b.change(i, "Backlog", confirmed=["Intermediate/"]) is None
+    (task,) = b.tasks()
+    assert (task["stage"], task["tree"], task["conversation"]) == ("Backlog", "", "")
+    assert not tree.exists() and not p.c.status() and not p.assets(root, "list")
+    # Main moves on. The work is still there when the task starts again.
+    git(root, "commit", "--allow-empty", "-m", "later")
+    b.change(i, "Ready")
+    settings = dict(models={"demo": dict(agent="local", enabled=True)}, running=1)
+    task = b.take(settings)
+    again = b.prepare(task)
+    assert task["restarted"] and task["branch"] == branch
+    assert (again / "one.bin").read_bytes() == b"one"
+
+
+def test_backlog_leaves_room_for_other_tasks(project):
+    p, root = project
+    b = Board(p.c)
+    settings = dict(models={"demo": dict(agent="local", enabled=True)}, running=1, pool=1)
+    i, tree = finished(b, p, root)
+    b.change(b.add("lab", "Other", model="demo"), "Ready")
+    assert not b.take(settings)
+    b.change(i, "Backlog", confirmed=["Intermediate/"])
+    assert b.take(settings)["title"] == "Other"
+
+
+def test_backlog_keeps_a_queued_task_from_starting(project, monkeypatch):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    b.change(i, "Resume")
+    settings = dict(models={"demo": dict(agent="local", enabled=True)}, running=1)
+    run, tried = board.git, []
+
+    def git_during_removal(folder, *args):
+        if args[:2] == ("worktree", "remove"):
+            tried.append(b.take(settings))
+        return run(folder, *args)
+
+    monkeypatch.setattr(board, "git", git_during_removal)
+    b.change(i, "Backlog", confirmed=["Intermediate/"])
+    assert tried == [None] and b.tasks()[0]["stage"] == "Backlog"
+
+
+@pytest.mark.parametrize("change", [
+    dict(expected=dict(title="Old")), dict(title=" "), dict(section=9), dict(expected_stage="Ready"),
+])
+def test_refused_move_to_backlog_keeps_the_worktree(project, change):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    before = b.tasks()
+    with pytest.raises(Refused):
+        b.change(i, "Backlog", confirmed=["Intermediate/"], **change)
+    assert b.tasks() == before and tree.exists() and not p.c.status()
+    assert p.assets(root, "list")
+
+
+def test_restart_skips_a_finished_worktree_with_leftovers(project):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    b.change(i, "Backlog", confirmed=["Intermediate/"])
+    prior = ready(b)
+    done = b.prepare(prior)
+    (done / ".gitignore").write_text("Saved/\n")
+    (done / "Saved").mkdir()
+    (done / "Saved/output").write_text("output")
+    git(done, "add", ".")
+    git(done, "commit", "-m", "edit")
+    b.report(prior["run"], "Review", "done")
+    b.end(prior["run"])
+    b.merge(prior["id"])
+    b.change(i, "Ready")
+    settings = dict(models={"demo": dict(agent="local", enabled=True)}, running=1)
+    task = b.take(settings)
+    assert b.prepare(task) != done
+    assert (done / "Saved/output").exists()
+    assert git(done, "branch", "--show-current") == prior["branch"]
+
+
+def test_returned_task_frees_its_worktree(project):
+    p, root = project
+    b = Board(p.c)
+    task = ready(b)
+    tree = b.prepare(task)
+    b.report(task["run"], "Backlog", "Too vague")
+    b.end(task["run"])
+    (left,) = b.tasks()
+    assert (left["stage"], left["tree"], left["run"]) == ("Backlog", "", "")
+    assert not tree.exists() and not p.c.status()
+    # Without work of its own, it starts again from what main has now.
+    (root / "new.txt").write_text("new")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "later")
+    b.change(task["id"], "Ready")
+    settings = dict(models={"demo": dict(agent="local", enabled=True)}, running=1)
+    again = b.take(settings)
+    assert (b.prepare(again) / "new.txt").exists() and again["branch"] == task["branch"]
+
+
+def test_returned_task_with_edits_needs_the_operator(project):
+    p, root = project
+    b = Board(p.c)
+    task = ready(b)
+    tree = b.prepare(task)
+    (tree / "stray").write_text("unsaved")
+    b.report(task["run"], "Backlog", "Too vague")
+    b.end(task["run"])
+    (left,) = b.tasks()
+    assert left["stage"] == "Needs you" and left["tree"] == str(tree) and not left["run"]
+    with p.c.transaction() as db:
+        outcome = db.execute("SELECT body FROM history ORDER BY id DESC").fetchone()[0]
+    assert outcome == "Needs you The worktree has uncommitted edits."
+    assert (tree / "stray").exists()
+
+
+def test_restart_leaves_a_checkout_of_the_operators_alone(project):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    b.change(i, "Backlog", confirmed=["Intermediate/"])
+    git(root, "worktree", "add", str(root.parent / "mine"), b.tasks()[0]["branch"])
+    b.change(i, "Ready")
+    settings = dict(models={"demo": dict(agent="local", enabled=True)}, running=1)
+    task = b.take(settings)
+    with pytest.raises(Refused, match="mine"):
+        b.prepare(task)
+    b.end(task["run"], "Failed")
+    assert b.tasks()[0]["tree"] == ""
+
+
+def test_restart_reuses_a_finished_worktree(project):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    b.change(i, "Backlog", confirmed=["Intermediate/"])
+    prior = ready(b)
+    done = b.prepare(prior)
+    git(done, "commit", "--allow-empty", "-m", "edit")
+    b.report(prior["run"], "Review", "done")
+    b.end(prior["run"])
+    b.merge(prior["id"])
+    b.change(i, "Ready")
+    settings = dict(models={"demo": dict(agent="local", enabled=True)}, running=1)
+    task = b.take(settings)
+    assert b.prepare(task) == done and (done / "one.bin").exists()
 
 
 def test_discard_deletes_history(project):

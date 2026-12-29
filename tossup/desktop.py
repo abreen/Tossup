@@ -160,7 +160,7 @@ def web(factory, key):
         elif op == "Stop":
             factory.stop(data["task"], data.get("run"))
         elif op in ("Edit", "Ready", "Backlog", "Place", "Delete", "Resume"):
-            b.change(action=op, **data)
+            return b.change(action=op, **data)
         else:
             raise Refused(f"Unknown action: {op}")
 
