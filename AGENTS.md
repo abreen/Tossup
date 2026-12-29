@@ -18,7 +18,7 @@ After changing code, update the relevant spec in the same commit if behavior, de
 
 Keep specs short and plain. Describe what Tossup does, not how the code does it. Explain each thing in one file and link to it from the others, such as `[Recovery](recovery.md)`.
 
-Update `SETUP.md` when the steps for users change, and `KNOWN_ISSUES.md` when a limit or bug appears or is fixed. Keep `README.md` very short.
+Update `SETUP.md` when the steps for users change. Keep `README.md` very short.
 
 ## Rules
 

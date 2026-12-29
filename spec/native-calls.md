@@ -23,7 +23,8 @@ the same agent, in the same turn, does either of these:
 Stopping a turn, or closing the client, does not prove that the app stopped
 working. A call left open by an earlier turn is marked as interrupted. It stays
 open until the client reports its end or the operator uses
-[Recover](recovery.md).
+[Recover](recovery.md). Rejecting a call in a way that stops the turn looks the
+same.
 
 This depends on the turn ID that clients send. A call without one is refused.
 Claude Code sends none until the first message after it starts or resumes.

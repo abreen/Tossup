@@ -32,7 +32,7 @@ One owner at a time. Everyone else waits in line. No handoff while a call is unf
 | Factory stops near your usage limit | Yes | Yes | No, it doesn't report usage |
 | Tested version | 2.1.334 | 0.179 | CLI 1.6.4 |
 
-The desktop apps are [not fully tested](KNOWN_ISSUES.md#not-yet-proven). Other agents aren't supported yet.
+The desktop apps are not fully tested. Other agents aren't supported yet.
 
 ## Apps
 
@@ -64,6 +64,6 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 
 Then [share Blender](SETUP.md#share-blender) or [another app](SETUP.md#other-apps), and [connect your agents](SETUP.md#connect-your-agents).
 
-[Setup](SETUP.md) · [Known issues](KNOWN_ISSUES.md) · [Integrations](INTEGRATIONS.md) · [Design](ARCHITECTURE.md) · [Spec](spec)
+[Setup](SETUP.md) · [Integrations](INTEGRATIONS.md) · [Design](ARCHITECTURE.md) · [Spec](spec)
 
 MIT licensed. The board includes [OverType](web/THIRD-PARTY.txt) (MIT) and fonts under the [SIL Open Font License](web/fonts).

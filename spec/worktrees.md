@@ -14,5 +14,6 @@ Discarding a task removes it and its worktree. The branch and its commits
 stay. It is refused while there are uncommitted files, a reservation, or an app
 with the worktree open.
 
-Ignored files, such as build output, are listed first. They are deleted only
-after that same list is confirmed.
+Ignored files, such as build output, are listed first. An ignored folder is
+listed by name, without its files. They are deleted only after that same list is
+confirmed.
