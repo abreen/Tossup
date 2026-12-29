@@ -22,7 +22,7 @@ Factory [workers](workers.md) also have:
 | `task_note` | Add a note, with [attachments](attachments.md) |
 | `task_ask` | Ask the operator and stop |
 | `task_finish` | Submit for review |
-| `task_reject` | Return the task to the Backlog with a reason |
+| `task_reject` | Return the task to the [Backlog](worktrees.md#back-to-the-backlog) with a reason |
 | `task_insist` | Ask again about a [denial](permissions.md#asking-again) |
 
 Claude Code itself uses `approve` to pass on [permission

@@ -9,7 +9,7 @@ optional [Markdown](markdown.md) description, a number that never changes, and a
 | Backlog | Not scheduled | Backlog |
 | Ready | Waiting for a worker | Queue, Next |
 | Working | An agent is on it | Queue, Now |
-| Needs you | The agent asked something | Needs you |
+| Needs you | The agent asked something, or its task could not be [returned to the Backlog](worktrees.md#back-to-the-backlog) | Needs you |
 | Review | Finished, not merged | Needs you |
 | Stuck | The agent failed or was stopped | Needs you |
 | Merging | Being [merged](merging.md) | Queue, Now |
@@ -22,7 +22,9 @@ Only the operator can put a task in the queue. Agents can add tasks to the
 Backlog. The queue is one order for all projects, and a board shows its own
 project's part of it.
 
-A task can be edited or moved only in Backlog and Ready. Changes based on an
+A task can be edited or reordered only in Backlog and Ready. It can also be moved
+to the Backlog from Needs you, Review and Stuck, which
+[frees its worktree](worktrees.md#back-to-the-backlog). Changes based on an
 outdated stage are refused, and so is an edit when someone else has changed the
 title or description since it was opened. A task cannot be queued while its
 project is [archived](projects.md#archiving). Titles are limited to 200

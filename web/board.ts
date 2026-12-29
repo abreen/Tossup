@@ -124,6 +124,11 @@ export function report(task: Task): string {
   return (task.report ?? "").replace(/^(Review|Needs you|Stuck|Backlog|Note) /, "");
 }
 
+/** Why a task that its agent gave back could not go to the Backlog, or "". */
+export function backlogProblem(task: Task): string {
+  return task.stage === "Needs you" ? /^Needs you ([^]+)$/.exec(task.outcome ?? "")?.[1].trim() ?? "" : "";
+}
+
 // Keep card summaries short. The full command and its paths stay visible at decision time.
 export function cardText(text: string): string {
   return text
@@ -298,7 +303,7 @@ export function historyItems(rows: Entry[]) {
         message = resuming ? "Agent resumed work" : "Agent started work";
         resuming = false;
       } else if (kind === "Review") message = "Agent submitted the task for review";
-      else if (kind === "Needs you") message = "Waiting for your answer";
+      else if (kind === "Needs you") message = text ? "The task could not go to the Backlog — " + text : "Waiting for your answer";
       else if (kind === "Backlog") message = "Task returned to Backlog";
       else if (problems[kind]) {
         // The page shows the other reasons where they matter. This one appears nowhere else.

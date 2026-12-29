@@ -419,6 +419,8 @@ class Factory:
                 "Work only on the task branch. Use Tossup for reservations. Commit, release and call task_finish for review, or task_ask and stop. Never merge or push.\n"
                 + "\n".join([t["title"], t["brief"], *history])
             )
+            if t.get("restarted"):
+                prompt += "\nEarlier work on this task may already be on this branch. Claim any files it changed that need a claim again."
             path = (tree / self.settings.get("factory_prompt", "")).resolve()
             if not path.is_relative_to(tree.resolve()):
                 raise Refused("factory_prompt must be inside the worktree")

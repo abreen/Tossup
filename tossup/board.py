@@ -3,6 +3,7 @@
 import json
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 from .core import Refused
@@ -30,6 +31,8 @@ COLUMNS = [
     "Done",
     "Stuck",
 ]
+# Where the operator can move a task to the Backlog from.
+PARKED = ["Ready", "Backlog", "Needs you", "Review", "Stuck"]
 
 
 class Board:
@@ -198,109 +201,121 @@ CREATE TABLE IF NOT EXISTS usage_windows(
     def change(self, task, action, text="", **fields):
         if action == "Delete":
             return self.delete(task, **fields)
+        confirmed = fields.pop("confirmed", None)
+
+        def apply(db):
+            self.apply(db, task, action, text, **fields)
+
         with self.c.transaction() as db:
             r = self.get(db, task)
-            stage = r["stage"]
-            if fields.get("expected_stage", stage) != stage:
-                raise Refused("The task has changed. Reopen it to continue.")
-            if any(r[k] != v for k, v in (fields.get("expected") or {}).items()):
-                raise Refused(
-                    "This task was edited elsewhere. Your draft is kept."
-                )
             if db.execute(
                 "SELECT 1 FROM requests WHERE phase='switching' AND root=?",
                 (r["tree"],),
             ).fetchone():
-                raise Refused("This task is being discarded")
-            if action in ("Ready", "Backlog", "Edit", "Place"):
-                self.get(db, task, ["Ready", "Backlog"])
+                raise Refused("Tossup is removing this task's worktree")
+            # Reordering or saving within the Backlog leaves an older task's worktree alone.
+            parking = action == "Backlog" and r["tree"] and r["stage"] != "Backlog"
+            if not parking:
+                apply(db)
+        if parking:
+            return self.park(task, confirmed, apply)
+
+    def apply(self, db, task, action, text="", **fields):
+        r = self.get(db, task)
+        stage = r["stage"]
+        if fields.get("expected_stage", stage) != stage:
+            raise Refused("The task has changed. Reopen it to continue.")
+        if any(r[k] != v for k, v in (fields.get("expected") or {}).items()):
+            raise Refused("This task was edited elsewhere. Your draft is kept.")
+        if action in ("Ready", "Backlog", "Edit", "Place"):
+            self.get(db, task, PARKED if action == "Backlog" else ["Ready", "Backlog"])
+            if (
+                action == "Edit"
+                or action in ("Ready", "Backlog")
+                and "title" in fields
+            ):
+                title = fields.get("title", r["title"])
                 if (
-                    action == "Edit"
-                    or action in ("Ready", "Backlog")
-                    and "title" in fields
+                    not title.strip()
+                    or len(title) > 200
+                    or len(fields.get("brief", r["brief"])) > 20000
                 ):
-                    title = fields.get("title", r["title"])
+                    raise Refused(
+            "Give the task a title of up to 200 characters and a description of up to 20,000"
+        )
+                if "project" in fields and fields["project"] != r["project"]:
                     if (
-                        not title.strip()
-                        or len(title) > 200
-                        or len(fields.get("brief", r["brief"])) > 20000
+                        r["tree"]
+                        or not db.execute(
+                            "SELECT 1 FROM projects WHERE name=? AND archived=0",
+                            (fields["project"],),
+                        ).fetchone()
                     ):
                         raise Refused(
-                "Give the task a title of up to 200 characters and a description of up to 20,000"
-            )
-                    if "project" in fields and fields["project"] != r["project"]:
-                        if (
-                            r["tree"]
-                            or not db.execute(
-                                "SELECT 1 FROM projects WHERE name=? AND archived=0",
-                                (fields["project"],),
-                            ).fetchone()
-                        ):
-                            raise Refused(
-                                "Choose an active project before a worktree is assigned"
-                            )
-                    for k in ("title", "brief", "model", "project"):
-                        if k in fields and (k != "title" or fields[k].strip()):
-                            db.execute(
-                                f"UPDATE tasks SET {k}=? WHERE id=?", (fields[k], task)
-                            )
-                if action != "Edit":
-                    if action in ("Ready", "Backlog"):
-                        stage = action
-                    sectioned = stage == "Backlog" and "section" in fields
-                    if sectioned:
-                        if (
-                            fields["section"] is not None
-                            and self.section(db, fields["section"])["project"]
-                            != r["project"]
-                        ):
-                            raise Refused("That section is in another project")
-                        db.execute(
-                            "UPDATE tasks SET section=? WHERE id=?",
-                            (fields["section"], task),
+                            "Choose an active project before a worktree is assigned"
                         )
-                    order = db.execute(
-                        "SELECT id,project,section FROM tasks WHERE stage=? AND id!=? ORDER BY place,id",
-                        (stage, task),
-                    ).fetchall()
-                    index = fields.get("index", len(order))
-                    # Translate a drop on one board into the shared factory queue.
-                    if "project_index" in fields:
-                        slots = [
-                            i
-                            for i, other in enumerate(order)
-                            if other["project"] == r["project"]
-                            and (
-                                not sectioned
-                                or other["section"] == fields["section"]
-                            )
-                        ]
-                        position = max(0, fields["project_index"])
-                        if slots:
-                            index = (
-                                slots[position]
-                                if position < len(slots)
-                                else slots[-1] + 1
-                            )
-                    ids = [other["id"] for other in order]
-                    ids.insert(max(0, index), task)
-                    db.executemany(
-                        "UPDATE tasks SET place=? WHERE id=?", enumerate(ids)
+                for k in ("title", "brief", "model", "project"):
+                    if k in fields and (k != "title" or fields[k].strip()):
+                        db.execute(
+                            f"UPDATE tasks SET {k}=? WHERE id=?", (fields[k], task)
+                        )
+            if action != "Edit":
+                if action in ("Ready", "Backlog"):
+                    stage = action
+                sectioned = stage == "Backlog" and "section" in fields
+                if sectioned:
+                    if (
+                        fields["section"] is not None
+                        and self.section(db, fields["section"])["project"]
+                        != r["project"]
+                    ):
+                        raise Refused("That section is in another project")
+                    db.execute(
+                        "UPDATE tasks SET section=? WHERE id=?",
+                        (fields["section"], task),
                     )
-            elif action == "Resume":
-                self.get(db, task, ["Review", "Needs you", "Stuck"])
-                if r["run"]:
-                    raise Refused("The agent is still working. Stop it first")
-                stage = "Ready"
-            else:
-                raise Refused(action)
-            if action in ("Ready", "Resume") and db.execute(
-                "SELECT 1 FROM tasks t JOIN projects p ON p.name=t.project WHERE t.id=? AND archived",
-                (task,),
-            ).fetchone():
-                raise Refused("Restore this project before scheduling its tasks")
-            self.log(db, task, "operator", action + " " + text)
-            db.execute("UPDATE tasks SET stage=? WHERE id=?", (stage, task))
+                order = db.execute(
+                    "SELECT id,project,section FROM tasks WHERE stage=? AND id!=? ORDER BY place,id",
+                    (stage, task),
+                ).fetchall()
+                index = fields.get("index", len(order))
+                # Translate a drop on one board into the shared factory queue.
+                if "project_index" in fields:
+                    slots = [
+                        i
+                        for i, other in enumerate(order)
+                        if other["project"] == r["project"]
+                        and (
+                            not sectioned
+                            or other["section"] == fields["section"]
+                        )
+                    ]
+                    position = max(0, fields["project_index"])
+                    if slots:
+                        index = (
+                            slots[position]
+                            if position < len(slots)
+                            else slots[-1] + 1
+                        )
+                ids = [other["id"] for other in order]
+                ids.insert(max(0, index), task)
+                db.executemany(
+                    "UPDATE tasks SET place=? WHERE id=?", enumerate(ids)
+                )
+        elif action == "Resume":
+            self.get(db, task, ["Review", "Needs you", "Stuck"])
+            if r["run"]:
+                raise Refused("The agent is still working. Stop it first")
+            stage = "Ready"
+        else:
+            raise Refused(action)
+        if action in ("Ready", "Resume") and db.execute(
+            "SELECT 1 FROM tasks t JOIN projects p ON p.name=t.project WHERE t.id=? AND archived",
+            (task,),
+        ).fetchone():
+            raise Refused("Restore this project before scheduling its tasks")
+        self.log(db, task, "operator", action + " " + text)
+        db.execute("UPDATE tasks SET stage=? WHERE id=?", (stage, task))
 
     def take(self, settings):
         models = settings.get("models", {})
@@ -311,7 +326,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 return
             blocked = {w["provider"] for w in self.limits(db, settings) if w["blocked"]}
             for r in db.execute(
-                "SELECT t.*,p.root,p.branch AS base FROM tasks t JOIN projects p ON p.name=t.project WHERE stage='Ready' AND NOT archived ORDER BY place,id"
+                "SELECT t.*,p.root,p.branch AS base FROM tasks t JOIN projects p ON p.name=t.project WHERE stage='Ready' AND NOT archived AND tree NOT IN (SELECT root FROM requests WHERE phase='switching') ORDER BY place,id"
             ):
                 model = r["model"] or settings.get("default_model", "")
                 cfg = models.get(model)
@@ -341,22 +356,34 @@ CREATE TABLE IF NOT EXISTS usage_windows(
     def prepare(self, r):
         root = Path(r["root"])
         if not r["tree"]:
-            branch = f"task-{r['id']}-{r['run'][:6]}"
+            # A task that comes back from the Backlog continues on its own branch.
+            branch, start = r["branch"], []
+            r["restarted"] = bool(branch) and self.held(root, branch) is not None
+            if not r["restarted"]:
+                branch = f"task-{r['id']}-{r['run'][:6]}"
+                start = ["-b", branch, "refs/heads/" + r["base"]]
             tree = root.parent / (root.name + "-" + branch)
             # Recorded first, so an interrupted start can be matched to its worktree.
             with self.c.transaction() as db:
                 db.execute("UPDATE tasks SET branch=? WHERE run=?", (branch, r["run"]))
             for prior in r.get("recycle", ()):
-                if self.recycle(r, prior, branch):
+                if self.recycle(r, prior, branch, start or [branch]):
                     tree = Path(prior["tree"])
                     break
             else:
-                git(root, "worktree", "add", "-b", branch, str(tree), r["base"])
+                if start:
+                    git(root, "worktree", "add", *start[:2], str(tree), start[2])
+                else:
+                    git(root, "worktree", "add", str(tree), branch)
                 with self.c.transaction() as db:
                     db.execute(
                         "UPDATE tasks SET tree=? WHERE run=?", (str(tree), r["run"])
                     )
             r.update(tree=str(tree), branch=branch)
+            if r["restarted"]:
+                # Without work of its own, it starts from what the project has now.
+                with suppress(Refused):
+                    git(tree, "merge", "--ff-only", "--no-overwrite-ignore", "refs/heads/" + r["base"])
         self.assigned(r)
         return Path(r["tree"])
 
@@ -376,11 +403,18 @@ CREATE TABLE IF NOT EXISTS usage_windows(
         """Record a worktree that Git finished creating or reusing before an interruption."""
         with self.c.transaction() as db:
             r = db.execute(
-                "SELECT t.id,t.branch,p.root FROM tasks t JOIN projects p ON p.name=t.project WHERE run=? AND run!='' AND tree='' AND t.branch!=''",
+                "SELECT t.id,t.branch,t.project,p.root FROM tasks t JOIN projects p ON p.name=t.project WHERE run=? AND run!='' AND tree='' AND t.branch!=''",
                 (run,),
             ).fetchone()
         if r and (tree := self.held(r["root"], r["branch"])):
+            root = Path(r["root"])
             with self.c.transaction() as db:
+                # The operator may have the branch open in a checkout of their own.
+                if Path(tree) != root.parent / (root.name + "-" + r["branch"]) and not db.execute(
+                    "SELECT 1 FROM tasks WHERE stage='Done' AND project=? AND tree=?",
+                    (r["project"], tree),
+                ).fetchone():
+                    return
                 db.execute("UPDATE tasks SET tree='' WHERE tree=?", (tree,))
                 db.execute("UPDATE tasks SET tree=? WHERE id=?", (tree, r["id"]))
 
@@ -411,7 +445,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
         )
         return ticket
 
-    def recycle(self, task, prior, branch):
+    def recycle(self, task, prior, branch, checkout):
         tree = Path(prior["tree"])
         with self.c.transaction() as db:
             if not db.execute(
@@ -430,10 +464,12 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 tree,
                 "checkout",
                 "--no-overwrite-ignore",
-                "-b",
-                branch,
-                "refs/heads/" + task["base"],
+                *checkout,
             )
+            # An older branch may not ignore what the last task left here.
+            if not clean(tree):
+                git(tree, "checkout", prior["branch"])
+                return False
             with self.c.transaction() as db:
                 if (
                     not db.execute(
@@ -576,6 +612,18 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             except Exception as e:
                 problem = str(e)
         with self.c.transaction() as db:
+            returned = db.execute(
+                "SELECT id FROM tasks WHERE run=? AND run!='' AND report='Backlog'",
+                (run,),
+            ).fetchone()
+        kept = ""
+        if returned and not error:
+            try:
+                if ignored := self.park(returned["id"], run=run):
+                    kept = "Its worktree has files that Git ignores: " + ", ".join(ignored)
+            except Exception as e:
+                kept = str(e)
+        with self.c.transaction() as db:
             r = db.execute(
                 "SELECT * FROM tasks WHERE run=? AND run!=''", (run,)
             ).fetchone()
@@ -592,6 +640,8 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             stage = "Stuck" if error or stopped else r["report"] or "Needs you"
             if stage == "Review" and not tip:
                 stage, error = "Stuck", problem or "The agent submitted its work as it closed. Send it back to submit again"
+            if stage == "Backlog" and kept:
+                stage, error = "Needs you", kept
             if stage != "Review":
                 tip = ""
             outcome = "Stopped" if stopped else stage
@@ -692,15 +742,55 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             )
 
     def discard(self, task, confirmed=None, expected_stage=None):
-        """Remove a task and its worktree. The branch and its commits stay.
+        """Remove a task and its worktree. The branch and its commits stay."""
+        files = []
+        ignored = self.free(
+            task,
+            ["Stuck", "Review", "Backlog", "Done"],
+            lambda db: files.extend(self.erase(db, task)),
+            confirmed,
+            expected_stage,
+        )
+        self.sweep(files)
+        return ignored
+
+    def park(self, task, confirmed=None, move=None, run=""):
+        """Give up a task's worktree, so it holds none in the Backlog. Its branch stays.
+        The operator's move happens with it, or a returning run settles the stage itself."""
+
+        def check(db):
+            # Try the move first, so a refusal comes before anything is removed.
+            db.execute("SAVEPOINT attempt")
+            try:
+                move(db)
+            finally:
+                db.execute("ROLLBACK TO attempt")
+                db.execute("RELEASE attempt")
+
+        def finish(db):
+            # Clients keep a conversation with its folder, so the next agent starts a new one.
+            db.execute(
+                "UPDATE tasks SET tree='',tip='',conversation='' WHERE id=?", (task,)
+            )
+            if move:
+                move(db)
+
+        return self.free(
+            task, ["Working"] if run else PARKED, finish, confirmed, run=run, check=move and check
+        )
+
+    def free(self, task, stages, finish, confirmed, expected_stage=None, run="", check=None):
+        """Remove a task's worktree, then record that with finish.
         Ignored files are listed first and deleted only when that same list is confirmed.
-        An interrupted Discard can be repeated."""
+        An interrupted removal can be repeated."""
         with self.c.transaction() as db:
-            t = self.get(db, task, ["Stuck", "Review", "Backlog", "Done"])
+            t = self.get(db, task, stages)
             if expected_stage is not None and expected_stage != t["stage"]:
                 raise Refused("The task has changed. Reopen it to continue.")
-            if t["run"]:
+            if t["run"] != run:
                 raise Refused("The agent is still working. Stop it first")
+            if check:
+                check(db)
             if t["tree"]:
                 tree = Path(t["tree"])
                 p = db.execute(
@@ -708,9 +798,8 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 ).fetchone()
                 ticket = self.fence(db, tree, task)
             else:
-                files = self.erase(db, task)
+                finish(db)
         if not t["tree"]:
-            self.sweep(files)
             return
         try:
             if not p or not t["branch"].startswith(f"task-{task}-"):
@@ -719,12 +808,12 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             registered = tree in trees(p[0])
             if not gone and not (registered and (tree / ".git").exists()):
                 raise Refused(
-                    f"{tree} is no longer a worktree. If a Discard was interrupted, check and delete what is left of that folder, then discard again"
+                    f"{tree} is no longer a worktree. If removing it was interrupted, check and delete what is left of that folder, then try again"
                 )
             place = self.held(p[0], t["branch"])
             if place is None:
                 raise Refused(
-                    f"The branch {t['branch']} no longer exists. Restore it before discarding this task"
+                    f"The branch {t['branch']} no longer exists. Restore it, then try again"
                 )
             if bool(place) != registered or (registered and Path(place) != tree):
                 raise Refused(
@@ -734,7 +823,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 raise Refused("Task branch or repository changed")
             for app in self.c.apps.values():
                 if hasattr(app, "conflicts") and app.conflicts(tree):
-                    raise Refused("An app is open in this worktree. Close it, then discard again")
+                    raise Refused("An app is open in this worktree. Close it, then try again")
             if not gone:
                 if not clean(tree):
                     raise Refused("The worktree has uncommitted edits.")
@@ -749,6 +838,15 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 ignored = sorted(n.removeprefix("!! ") for n in listed if n)
                 if ignored and confirmed != ignored:
                     return ignored
+                # Git deletes what it can before it fails. Windows refuses to rename a folder in use.
+                aside = tree.with_name(tree.name + "-removing")
+                try:
+                    tree.rename(aside)
+                    aside.rename(tree)
+                except OSError:
+                    raise Refused(
+                        "A program is still using this worktree. Close it, then try again"
+                    ) from None
             if registered:
                 git(p[0], "worktree", "remove", str(tree))
             with self.c.transaction() as db:
@@ -761,8 +859,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                             "DELETE FROM assets WHERE project=? AND file=?",
                             (t["project"], row["file"]),
                         )
-                files = self.erase(db, task)
-            self.sweep(files)
+                finish(db)
         finally:
             with self.c.transaction() as db:
                 db.execute("DELETE FROM requests WHERE ticket=?", (ticket,))
