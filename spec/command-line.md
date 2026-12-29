@@ -10,6 +10,7 @@
 | `tossup register NAME PATH [EXTENSIONS]` | Register a project |
 | `tossup archive NAME`, `tossup restore NAME` | Archive or restore a project |
 | `tossup staged` | Check staged files for [claims](file-claims.md#checking-commits) |
+| `tossup unclaim NAME FILE` | Release an [unverified claim](file-claims.md#unverified-claims) after inspecting its worktree |
 
 Clients and the Start menu run `hook`, `mcp`, `end` and `desktop`.
 

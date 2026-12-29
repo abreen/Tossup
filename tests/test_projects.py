@@ -145,3 +145,51 @@ def test_staged_hook_in_linked_worktree(project):
         git(linked, "commit", "-m", "unowned")
     local.assets(linked, "claim", ["one.bin"])
     git(linked, "commit", "-m", "owned")
+
+
+def test_unverified_claim(project, monkeypatch, capsys):
+    """A claim from before worktrees were identified needs the operator."""
+    from tossup import cli
+
+    p, root = project
+    (root.parent / "settings.json").write_text(json.dumps({"servers": {}}))
+    p = Projects(load(root.parent))
+    p.register("lab", root, [".bin"])
+    p.assets(root, "claim", ["old.bin", "new.bin"])
+    with p.c.transaction() as db:
+        db.execute("UPDATE assets SET generation=NULL WHERE file='old.bin'")
+    for action in ("list", "claim", "release"):
+        with pytest.raises(Refused, match='tossup unclaim "lab" "old.bin"'):
+            p.assets(root, action, ["old.bin"])
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["tossup", *args])
+        monkeypatch.setenv("TOSSUP_HOME", str(root.parent))
+        try:
+            cli.main()
+        except SystemExit:
+            return capsys.readouterr().err
+
+    assert "verified" in run("unclaim", "lab", "new.bin")
+    assert "No claim" in run("unclaim", "lab", "missing.bin")
+    assert run("unclaim", "lab", "OLD.bin") is None
+    assert list(p.assets(root, "list")) == ["new.bin"]
+    p.assets(root, "claim", ["old.bin"])
+    assert "verified" in run("unclaim", "lab", "old.bin")
+
+
+def test_replaced_worktree_claim(project):
+    p, root = project
+    tree, moved = root.parent / "work", root.parent / "moved"
+    git(root, "worktree", "add", "-b", "work", str(tree))
+    p.assets(tree, "claim", ["one.bin", "two.bin"])
+    git(root, "worktree", "move", str(tree), str(moved))
+    with pytest.raises(Refused, match="verified"):  # It follows the move.
+        p.unclaim("lab", "one.bin")
+    git(root, "worktree", "add", "-b", "other", str(tree))
+    git(root, "worktree", "remove", str(moved))
+    with pytest.raises(Refused, match="unclaim"):
+        p.assets(root, "list")
+    p.unclaim("lab", "one.bin")
+    p.unclaim("lab", "two.bin")
+    assert p.assets(root, "list") == {}

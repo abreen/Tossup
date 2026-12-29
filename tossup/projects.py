@@ -204,6 +204,33 @@ class Projects:
                     db, project, root, action, files, identities, changes, tracked
                 )
 
+    def unclaim(self, name, file):
+        """Operator only, after inspecting the worktree. Verified claims end by themselves."""
+        p = next((p for p in self.list() if p["name"] == name), None)
+        if not p:
+            raise Refused("Unknown project")
+        file = file.replace("\\", "/")
+        with self.lock():
+            checkouts = trees(p["root"])
+            with self.c.transaction() as db:
+                row = db.execute(
+                    "SELECT owner,generation FROM assets WHERE project=? AND file=?",
+                    (name, file),
+                ).fetchone()
+                if not row:
+                    raise Refused(f"No claim on {file}")
+                if row["generation"] in [
+                    generation(t)
+                    for t in (*checkouts, Path(row["owner"]))
+                    if t.exists()
+                ]:
+                    raise Refused(
+                        f"This claim is verified. Release it from its worktree: {row['owner']}"
+                    )
+                db.execute(
+                    "DELETE FROM assets WHERE project=? AND file=?", (name, file)
+                )
+
     @contextmanager
     def lock(self):
         db = sqlite3.connect(str(self.c.database) + ".assets", timeout=600)
@@ -241,7 +268,7 @@ class Projects:
                 continue
             if row["generation"] != identities[tree]:
                 raise Refused(
-                    f"Asset owner changed or is unverified: {tree}. Reconcile the claim before continuing"
+                    f"Asset owner changed or is unverified: {tree}. Ask the operator to inspect that worktree, then run: tossup unclaim \"{project}\" \"{row['file']}\""
                 )
             key = (project, row["file"])
             if row["file"].lower() in changes[tree]:
@@ -260,6 +287,12 @@ class Projects:
                 for r in db.execute("SELECT * FROM assets WHERE project=?", (project,))
             }
 
+        # Checked here, so a claim is either seen by a reuse or Discard, or refused.
+        if action == "claim" and any(
+            Path(r[0]) == root
+            for r in db.execute("SELECT root FROM requests WHERE phase='switching'")
+        ):
+            raise Refused("This worktree is being reused or discarded")
         held = claims()
         for file in files:
             owner = held.get(file.lower())
