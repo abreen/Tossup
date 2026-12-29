@@ -241,6 +241,32 @@ def kill(known, apps=()):
     return [[p.pid, born] for p, born in family.items() if p.is_running()]
 
 
+def approval(method, details, item):
+    """A Codex request for the board, or None if it cannot show what would be allowed."""
+    request = dict(method=method, details=details)
+    if item:
+        request["item"] = {
+            k: v for k, v in item.items() if k not in ("id", "type", "status")
+        }
+    item = item or {}
+    if method == "item/fileChange/requestApproval":
+        if not item.get("changes"):
+            return None
+        if details.get("grantRoot"):
+            request["lasts"] = "Until this session ends"
+    elif method == "item/commandExecution/requestApproval":
+        # Codex does not say what it would type into a running command.
+        if details.get("kind") == "writeStdin" or not (
+            details.get("command")
+            or details.get("networkApprovalContext")
+            or item.get("command")
+        ):
+            return None
+    elif method == "item/permissions/requestApproval":
+        request["lasts"] = "Until this turn ends"
+    return request
+
+
 class Factory:
     def __init__(self, board, settings):
         self.board = board
@@ -511,6 +537,10 @@ class Factory:
             raise Refused("Worker interrupted")
 
     def codex(self, p, t, cfg, prompt):
+        step = 1  # Each of the four requests waits for the reply to the one before.
+        thread = turn = None
+        items = {}
+
         def send(**message):
             print(json.dumps(message), file=p.stdin, flush=True)
 
@@ -527,11 +557,12 @@ class Factory:
             method = event.get("method")
             data = event.get("params", {})
             i = event.get("id")
-            if i == "denied" and not method:  # The turn may no longer take messages.
-                continue
-            if "error" in event:
-                raise Refused(event["error"])
             if not method:
+                if i != step:  # Such as a turn that no longer takes messages.
+                    continue
+                step += 1
+                if "error" in event:
+                    raise Refused(event["error"])
                 result = event["result"]
                 if i == 1:
                     send(method="initialized")
@@ -597,9 +628,17 @@ class Factory:
                 if i == 4:
                     turn = result["turn"]["id"]
             elif i is not None:
-                decision, reason = self.board.ask(
-                    t["run"], dict(method=method, details=data)
-                )
+                if method != "mcpServer/elicitation/request" and not method.endswith(
+                    "/requestApproval"
+                ):
+                    send(id=i, error=dict(code=-32601, message="Unsupported request"))
+                    continue
+                item = items.get((data.get("threadId"), data.get("itemId")))
+                if request := approval(method, data, item):
+                    decision, reason = self.board.ask(t["run"], request)
+                else:
+                    decision = "deny"
+                    reason = "Tossup cannot show the operator what this would do"
                 allow = decision == "allow"
                 if not allow and reason:
                     # A denial has no room for a reason. Sent first, they arrive together.
@@ -619,21 +658,24 @@ class Factory:
                     reply = dict(
                         permissions=data["permissions"] if allow else {}, scope="turn"
                     )
-                elif method.endswith("/requestApproval"):
-                    reply = dict(decision="accept" if allow else "decline")
                 else:
-                    send(id=i, error=dict(code=-32601, message="Unsupported request"))
-                    continue
+                    reply = dict(decision="accept" if allow else "decline")
                 send(id=i, result=reply)
-            elif (
-                method == "item/completed"
-                and data.get("item", {}).get("type") == "agentMessage"
-            ):
-                with self.board.c.transaction() as db:
-                    self.board.log(db, t["id"], "assistant", data["item"]["text"])
+            elif method == "item/started":
+                items[data["threadId"], data["item"]["id"]] = data["item"]
+            elif method == "item/fileChange/patchUpdated":
+                if item := items.get((data["threadId"], data["itemId"])):
+                    item["changes"] = data["changes"]
+            elif method == "item/completed":
+                items.pop((data["threadId"], data["item"]["id"]), None)
+                if data["item"].get("type") == "agentMessage":
+                    with self.board.c.transaction() as db:
+                        self.board.log(db, t["id"], "assistant", data["item"]["text"])
             elif method == "account/rateLimits/updated":
                 self.codex_limits(data.get("rateLimits") or {})
             elif method == "turn/completed":
+                if (data["threadId"], data["turn"]["id"]) != (thread, turn):
+                    continue  # A subagent has its own thread.
                 if data["turn"]["status"] != "completed":
                     raise Refused(str(data["turn"]))
                 p.stdin.close()

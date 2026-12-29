@@ -536,9 +536,16 @@ CREATE TABLE IF NOT EXISTS usage_windows(
 
     @staticmethod
     def same_action(a, b):
-        return {k: v for k, v in a.items() if k != "id"} == {
-            k: v for k, v in b.items() if k != "id"
-        }
+        """A repeated request has new IDs. Codex keeps them, and a start time, in the details."""
+        ids = ("itemId", "threadId", "turnId", "approvalId", "startedAtMs")
+
+        def operation(request):
+            r = {k: v for k, v in request.items() if k != "id"}
+            if isinstance(r.get("details"), dict):
+                r["details"] = {k: v for k, v in r["details"].items() if k not in ids}
+            return r
+
+        return operation(a) == operation(b)
 
     def answer(self, i, decision, reason=""):
         if decision not in ("allow", "deny"):

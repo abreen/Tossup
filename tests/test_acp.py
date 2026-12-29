@@ -14,7 +14,7 @@ class Output(io.StringIO):
 
 
 def test_protocol(tmp_path):
-    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c = Coordinator(tmp_path / "db", {"app": "device", "other": "device"})
     c.acquire("run", tmp_path, {"device": ""})
     c.begin("run", "app", "checked", tmp_path)
     asked = []
@@ -36,6 +36,8 @@ def test_protocol(tmp_path):
         permission(10, "a", ServerName="tossup"),
         permission(11, "checked", ServerName="app"),
         permission(12, "b", "run_command", CommandLine="del a"),
+        dict(id=5, result=done),
+        dict(id=99, error="not ours"),
         dict(id=6, result=done),
         permission(13, "c", "run_command", CommandLine="dir"),
         dict(id=7, result=done),
@@ -63,7 +65,8 @@ def test_protocol(tmp_path):
         if m.get("method") == "session/prompt"
     ]
     assert prompts == ["work", "Your request was denied: Use the other file"]
-    unchecked = [*events[:4], permission(10, "unchecked", ServerName="app")]
-    process = SimpleNamespace(stdin=Output(), stdout=map(json.dumps, unchecked))
-    with pytest.raises(Refused, match="hooks"):
-        converse(factory, process, task, {}, "work")
+    for call, name in (("unchecked", "app"), ("checked", "other")):
+        unchecked = [*events[:4], permission(10, call, ServerName=name)]
+        process = SimpleNamespace(stdin=Output(), stdout=map(json.dumps, unchecked))
+        with pytest.raises(Refused, match="hooks"):
+            converse(factory, process, task, {}, "work")
