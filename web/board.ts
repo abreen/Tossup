@@ -22,6 +22,7 @@ export type Task = {
   creator?: string;
   outcome?: string;
   report?: string;
+  held?: string[];  // Apps in its worktree that need recovery.
 };
 export type Section = { id: number; name: string };
 // A Tossup started before sections existed sends none.
@@ -105,10 +106,19 @@ export function projectColor(name: string) {
   return ["red", "green", "blue"][hash % 3];
 }
 
+/** The operator stopped its agent. Nothing went wrong. */
+export const wasStopped = (task: Task) => task.stage === "Stuck" && /^Stopped( |$)/.test(task.outcome ?? "");
+
+/** Why Tossup says a task is stuck, or "" if only its agent said so. */
+export function stuckReason(task: Task): string {
+  return task.stage === "Stuck" ? /^(?:Stuck|Stopped) ([^]*)$/.exec(task.outcome ?? "")?.[1].trim() ?? "" : "";
+}
+
+/** What the agent wrote about where its task is now. */
 export function report(task: Task): string {
-  if (task.stage === "Stuck" && task.outcome?.startsWith("Stuck ") && task.outcome.trim() !== "Stuck") {
-    return task.outcome.slice(6);
-  }
+  if (wasStopped(task) || task.stage === "Stuck" && !task.report?.startsWith("Stuck ")) return "";
+  // An earlier run can have left a report.
+  if (["Stuck", "Needs you"].includes(task.stage) && (task.reported ?? 0) < (task.started ?? 0)) return "";
   if (task.stage === "Backlog" && (!task.report?.startsWith("Backlog ") ||
       (task.reported ?? 0) <= (task.edited ?? 0))) return "";
   return (task.report ?? "").replace(/^(Review|Needs you|Stuck|Backlog|Note) /, "");
@@ -213,7 +223,7 @@ export function explain(permission: Permission) {
 
 export function waitingKind(task: Task): string {
   if (task.permissions.length) return explain(task.permissions[0]).insisted ? "Insisting" : "Permission";
-  return task.stage === "Needs you" ? "Question" : task.stage;
+  return task.stage === "Needs you" ? "Question" : wasStopped(task) ? "Stopped" : task.stage;
 }
 
 export function elapsed(task: Task): string {
@@ -243,6 +253,10 @@ const operatorEvents: Record<string, string> = {
   Ready: "You added the task to the queue", Backlog: "You moved the task to Backlog",
   Place: "You reordered the task", Top: "You moved the task to the top",
   Merged: "You merged the task",
+};
+
+const problems: Record<string, string> = {
+  Stuck: "Agent got stuck", Unstopped: "The agent did not close completely", Unmerged: "The task was not merged",
 };
 
 const workerWriting: Record<string, string> = {
@@ -286,7 +300,11 @@ export function historyItems(rows: Entry[]) {
       } else if (kind === "Review") message = "Agent submitted the task for review";
       else if (kind === "Needs you") message = "Waiting for your answer";
       else if (kind === "Backlog") message = "Task returned to Backlog";
-      else if (kind === "Stuck") message = text ? "Task stopped — " + text : "Task stopped";
+      else if (problems[kind]) {
+        // The page shows the other reasons where they matter. This one appears nowhere else.
+        message = problems[kind] + (kind === "Unstopped" && text ? " — " + text : "");
+      } else if (kind === "Stopped") message = "You stopped the agent";
+      else if (kind === "Reserved") message = text + " stayed reserved";
     }
     // Older histories hold whole reports without saying so. They are someone's words, not an event.
     if (!label && message === body.trim() && (message.includes("\n") || message.length > 100)) label = author === "operator" ? "You" : "Agent";

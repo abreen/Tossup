@@ -4,7 +4,7 @@ import json
 
 from .cli import antigravity_server
 from .core import Refused
-from .workers import recorded
+from .workers import explain, recorded
 
 
 def permitted(board, run, call):
@@ -78,7 +78,7 @@ def converse(factory, process, task, model, prompt):
         if i != waiting:
             continue
         if "error" in event:
-            raise Refused(event["error"])
+            raise Refused(explain(event["error"]))
         result = event["result"]
         if i == 1:
             params = dict(cwd=task["tree"], mcpServers=[])  # Its folder lists them.
@@ -108,7 +108,8 @@ def converse(factory, process, task, model, prompt):
             say(6, prompt)
         elif i >= 6:
             if result["stopReason"] != "end_turn":
-                raise Refused(result["stopReason"])
+                reason = result["stopReason"].replace("_", " ")
+                raise Refused(f"Antigravity ended its turn early: {reason}")
             if denied:  # A denial ends the turn and has no room for a reason.
                 say(i + 1, denied)
                 denied = ""
@@ -118,4 +119,4 @@ def converse(factory, process, task, model, prompt):
                     factory.board.log(db, task["id"], "worker", "".join(messages))
             process.stdin.close()
             return
-    raise Refused("Interrupted ACP worker")
+    raise Refused("The agent's app closed before it finished")

@@ -389,7 +389,7 @@ def test_codex_worker_needs_every_tool_hook(tmp_path, untrusted):
     ]
     client = SimpleNamespace(stdin=io.StringIO(), stdout=map(json.dumps, replies))
     task = dict(tree=str(tmp_path), conversation="", run="r", id=1)
-    reason = "/hooks" if untrusted else "interrupted"
+    reason = "/hooks" if untrusted else "closed before it finished"
     with pytest.raises(Refused, match=reason):
         Factory(SimpleNamespace(c=c), settings).codex(client, task, {}, "work")
     assert ("thread/start" in client.stdin.getvalue()) == (not untrusted)

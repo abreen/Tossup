@@ -71,6 +71,49 @@ def test_stop_after_a_restart(project, client):
     assert not client.child.is_running() and stage(f) == "Stuck"
 
 
+@pytest.mark.parametrize("phase", ["owned", "preparing", "busy", "releasing", "recovery"])
+def test_stop_leaves_unfinished_app_work_for_recovery(project, client, phase):
+    f = factory_for(project)
+    c = f.board.c
+    task, run = working(f, client.row)
+    c.acquire(run, project[1], {"device": ""})
+    with c.transaction() as db:
+        db.execute("UPDATE requests SET phase=?", (phase,))
+    f.stop(task, run)
+    with c.transaction() as db:
+        bodies = [r[0] for r in db.execute("SELECT body FROM history WHERE author='factory' ORDER BY id")]
+    assert stage(f) == "Stuck" and "Stopped " in bodies
+    # Only an idle reservation can be released.
+    assert [r["phase"] for r in c.status()] == ["recovery"] * (phase != "owned")
+    assert ("Reserved device" in bodies) == (phase != "owned")
+
+
+def test_a_refused_release_says_why(project, client):
+    f = factory_for(project)
+    c = f.board.c
+
+    def busy(root, target):
+        raise Refused("The app is busy")
+
+    c.apps["device"] = SimpleNamespace(prepare=lambda *_: None, release=busy)
+    task, run = working(f, client.row)
+    c.acquire(run, project[1], {"device": ""})
+    f.stop(task, run)
+    with c.transaction() as db:
+        bodies = [r[0] for r in db.execute("SELECT body FROM history")]
+    assert "Stopped Release the agent's apps in the tray. Tossup could not: The app is busy" in bodies
+    assert [r["phase"] for r in c.status()] == ["owned"]
+
+
+def test_a_missing_client_is_named(project):
+    f = factory_for(project, models={"demo": dict(agent="claude", enabled=True, exe="no-such-client")})
+    queued(f)
+    f.work(f.board.take(f.settings))
+    with f.board.c.transaction() as db:
+        outcome = db.execute("SELECT body FROM history ORDER BY id DESC").fetchone()[0]
+    assert outcome.startswith("Stuck Could not find no-such-client")
+
+
 def test_stop_leaves_a_process_that_reused_the_number(project, client):
     f = factory_for(project)
     task, _ = working(f, json.dumps([[client.process.pid, 1.0]]))
@@ -342,11 +385,15 @@ def test_codex_ignores_what_other_turns_and_requests_report(project):
         dict(id=4, result=dict(turn=dict(id="earlier"))),
         dict(id=77, error=dict(code=1, message="not ours")),
     ]
-    with pytest.raises(Refused, match="interrupted"):
+    with pytest.raises(Refused, match="closed before it finished"):
         codex(project, *unrelated)
     codex(project, *unrelated, completed())
     with pytest.raises(Refused, match="failed"):
         codex(project, completed(status="failed"))
+    failed = completed(status="failed")
+    failed["params"]["turn"]["error"] = dict(message="The model is overloaded", codexErrorInfo=None)
+    with pytest.raises(Refused, match="^The model is overloaded$"):
+        codex(project, failed)
 
 
 def test_an_approved_retry_is_recognised_once(project):

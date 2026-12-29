@@ -29,7 +29,7 @@ project is [archived](projects.md#archiving). Titles are limited to 200
 characters and descriptions to 20,000.
 
 A task is submitted for Review only from a [clean](worktrees.md#clean) worktree on
-its own branch. Otherwise it is Stuck, with the reason in its history.
+its own branch. Otherwise it is Stuck, with the reason on its [page](task-page.md#stuck).
 
 A task without a worktree can be deleted. One with a worktree is
 [discarded](worktrees.md#discard).

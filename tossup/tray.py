@@ -280,6 +280,12 @@ class Operator:
             tasks = {
                 r["id"]: dict(r) for r in db.execute("SELECT id,title,stage,run FROM tasks")
             }
+            stopped = {
+                r[0]
+                for r in db.execute(
+                    "SELECT task FROM history WHERE id IN (SELECT max(id) FROM history WHERE author='factory' AND body NOT LIKE 'Reserved %' GROUP BY task) AND body LIKE 'Stopped%'"
+                )
+            }
             asked = dict(
                 db.execute("SELECT id,task FROM permissions WHERE decision IS NULL").fetchall()
             )
@@ -298,7 +304,9 @@ class Operator:
             stage, old = task["stage"], old_tasks.get(i, {}).get("stage")
             if stage == old:
                 continue
-            if stage in ("Needs you", "Stuck"):
+            if stage == "Stuck" and i in stopped:
+                routine.append(f"Stopped: {task['title']}")
+            elif stage in ("Needs you", "Stuck"):
                 urgent.append(f"{stage}: {task['title']}")
             elif stage == "Review":
                 label = "Not merged" if old == "Merging" else "Ready for review"

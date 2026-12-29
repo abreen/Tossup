@@ -7,7 +7,7 @@ same two seconds share one notification, with those that need you first.
 | What changed | Notification |
 | --- | --- |
 | The [factory](factory.md) | Resumed or paused |
-| A [task](tasks.md) | Started, needs you, ready for review, stuck, merged, not merged or returned to Backlog |
+| A [task](tasks.md) | Started, needs you, ready for review, stuck, stopped, merged, not merged or returned to Backlog |
 | A [permission request](permissions.md) | Permission needed |
 | A [reservation](reservations.md) | An app is in use, ready for you, free or needs [recovery](recovery.md) |
 
