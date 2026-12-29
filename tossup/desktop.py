@@ -13,9 +13,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Route
 
-from .board import COLUMNS, EVIDENCE, Board
+from .board import EVIDENCE, Board
 from .core import Refused
-from .tray import Operator, board_icon, reserve
+from .tray import Operator, board_icon
 from .workers import Factory
 
 
@@ -24,6 +24,13 @@ def web(factory, key):
     c = b.c
 
     def state(project):
+        if project is None:  # An older shortcut. The page picks one of these.
+            return {
+                "projects": [
+                    dict(name=p["name"], archived=p["archived"])
+                    for p in b.projects.list()
+                ]
+            }
         with c.transaction() as db:
             permissions = [
                 dict(r)
@@ -43,10 +50,10 @@ def web(factory, key):
                     (SELECT author FROM history WHERE task=h.task ORDER BY id LIMIT 1) AS creator,
                     (SELECT body FROM history WHERE task=h.task AND author='worker' ORDER BY id DESC LIMIT 1) AS report
                 FROM history h
-                WHERE ? IS NULL OR h.task IN (SELECT id FROM tasks WHERE project=?)
+                WHERE h.task IN (SELECT id FROM tasks WHERE project=?)
                 GROUP BY task
             """,
-                    (project, project),
+                    (project,),
                 )
             }
             for p in permissions:
@@ -55,58 +62,33 @@ def web(factory, key):
                     (p["run"],),
                 ).fetchone()
                 p["denial"] = row[0] if row else ""
-            if project is not None:
-                info = db.execute(
-                    "SELECT name,archived FROM projects WHERE name=?", (project,)
-                ).fetchone()
-                if not info:
-                    raise Refused("Open a project from the Tossup tray")
-                tasks = []
-                for row in db.execute(
-                    "SELECT id,title,brief,stage,place,section,tree,run,tip FROM tasks WHERE project=? ORDER BY place,id",
+            info = db.execute(
+                "SELECT name,archived FROM projects WHERE name=?", (project,)
+            ).fetchone()
+            if not info:
+                raise Refused("Open a project from the Tossup tray")
+            tasks = []
+            for row in db.execute(
+                "SELECT id,title,brief,stage,place,section,tree,run,tip FROM tasks WHERE project=? ORDER BY place,id",
+                (project,),
+            ):
+                task = dict(row)
+                task.update(summaries.get(task["id"], {}))
+                task["permissions"] = [p for p in permissions if p["task"] == task["id"]]
+                tasks.append(task)
+            sections = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT id,name FROM sections WHERE project=? ORDER BY id",
                     (project,),
-                ):
-                    task = dict(row)
-                    task.update(summaries.get(task["id"], {}))
-                    task["permissions"] = [
-                        p for p in permissions if p["task"] == task["id"]
-                    ]
-                    tasks.append(task)
-                sections = [
-                    dict(r)
-                    for r in db.execute(
-                        "SELECT id,name FROM sections WHERE project=? ORDER BY id",
-                        (project,),
-                    )
-                ]
-                return {
-                    "project": dict(info),
-                    "sections": sections,
-                    "tasks": tasks,
-                    "paused": factory.paused,
-                }
-            usage = b.limits(db, factory.settings)
-        cfg = factory.settings
-        return dict(
-            columns=COLUMNS,
-            tasks=b.tasks(),
-            permissions=permissions,
-            usage=usage,
-            projects=b.projects.list(),
-            queue=c.status(tickets=True),
-            servers=c.servers,
-            closable=[k for k, v in c.apps.items() if hasattr(v, "close")],
-            paused=factory.paused,
-            summaries=summaries,
-            models=[
-                dict(id=k, label=v.get("label") or k, agent=v["agent"])
-                for k, v in cfg.get("models", {}).items()
-            ],
-            capacity=cfg.get("running", 0),
-            pool=cfg.get("pool", 2),
-            default=cfg.get("default_model", ""),
-            threshold=cfg.get("usage", 90),
-        )
+                )
+            ]
+            return {
+                "project": dict(info),
+                "sections": sections,
+                "tasks": tasks,
+                "paused": factory.paused,
+            }
 
     def action(op, **data):
         if op == "History":
@@ -165,30 +147,12 @@ def web(factory, key):
             b.merge(**data)
         elif op == "Answer":
             b.answer(**data)
-        elif op == "Pause":
-            factory.paused = data["paused"]
-        elif op == "Cancel":
-            c.cancel(**data)
-        elif op == "Release":
-            c.release(data["session"], expected=data.get("ticket"))
-        elif op == "Recover":
-            b.recover(data["session"], data["ticket"])
-        elif op == "Reserve":
-            return reserve(c, **data)
-        elif op == "Close":
-            name = data["name"]
-            session = data.get("session", "operator")
-            if session not in ("operator", "operator:" + name):
-                raise Refused("Only close your own application")
-            c.release(session, close=name, expected=data.get("ticket"))
-        elif op == "Archive":
-            b.projects.archive(**data)
-        elif op == "Register":
-            b.projects.register(**data)
         elif op == "Stop":
-            factory.stop(data["task"])
-        else:
+            factory.stop(data["task"], data.get("run"))
+        elif op in ("Edit", "Ready", "Backlog", "Place", "Delete", "Resume"):
             b.change(action=op, **data)
+        else:
+            raise Refused(f"Unknown action: {op}")
 
     async def page(request):
         return HTMLResponse(

@@ -2,12 +2,10 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from starlette.testclient import TestClient
 
 from tossup.board import Board
 from tossup.cli import server
 from tossup.core import Refused
-from tossup.desktop import Factory, web
 from tossup.projects import git
 
 
@@ -110,20 +108,13 @@ def test_stale_recovery_and_wait(project, monkeypatch):
     c = p.c
     board = Board(c)
     c.acquire("first", root, {"device": "one"})
-    with TestClient(
-        web(Factory(board, {}), "test"), headers={"x-tossup": "test"}
-    ) as client:
-        old = client.get("/api").json()["queue"][0]
-        c.release("first")
-        c.acquire("first", root, {"device": "two"})
-        c.begin("first", "app", "in-flight", root)
-        assert (
-            client.post(
-                "/api", json=dict(op="Recover", session="first", ticket=old["ticket"])
-            ).status_code
-            == 400
-        )
-        assert c.status()[0]["active"] == 1
+    old = c.status(tickets=True)[0]
+    c.release("first")
+    c.acquire("first", root, {"device": "two"})
+    c.begin("first", "app", "in-flight", root)
+    with pytest.raises(Refused):
+        board.recover("first", old["ticket"])
+    assert c.status()[0]["active"] == 1
     api = server(c, "waiting", root)
     c.acquire("waiting", root, {"device": ""})
     status = c.status

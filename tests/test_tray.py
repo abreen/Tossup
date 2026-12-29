@@ -1,11 +1,9 @@
 import json
 
 import pytest
-from starlette.testclient import TestClient
 
 from tossup.board import Board
 from tossup.core import Refused
-from tossup.desktop import web
 from tossup.tray import Operator, reserve, resume
 from tossup.workers import Factory
 
@@ -19,30 +17,21 @@ def test_queue_and_independent_release(project, monkeypatch):
     f = Factory(Board(c), {})
     op = Operator(f)
     monkeypatch.setattr(op, "background", lambda fn, key: fn())
-    with TestClient(web(f, "test"), headers={"x-tossup": "test"}) as client:
-        c.acquire("agent", root, {"device": ""})
-        c.begin("agent", "app", "work", root)
-        assert (
-            client.post(
-                "/api", json=dict(op="Reserve", root=str(root), targets={"device": ""})
-            ).json()
-            == "queued"
-        )
-        op.open("other", other, "")
-        assert c.acquire("late", root, {"device": ""}) == "queued"
-        op.pump()
-        with pytest.raises(Refused):
-            c.release("agent")
-        c.finish("agent", "app", "work")
+    c.acquire("agent", root, {"device": ""})
+    c.begin("agent", "app", "work", root)
+    assert reserve(c, root, {"device": ""}) == "queued"
+    op.open("other", other, "")
+    assert c.acquire("late", root, {"device": ""}) == "queued"
+    op.pump()
+    with pytest.raises(Refused):
         c.release("agent")
-        op.pump()
-        queue = client.get("/api").json()["queue"]
-        assert [r["phase"] for r in queue] == ["owned", "owned", "queued"]
-        assert client.post(
-            "/api", json=dict(op="Release", session="operator:device")
-        ).is_success
-        assert c.acquire("late", root, {"device": ""}) == "owned"
-        assert c.status()[0]["session"] == "operator:other"
+    c.finish("agent", "app", "work")
+    c.release("agent")
+    op.pump()
+    assert [r["phase"] for r in c.status()] == ["owned", "owned", "queued"]
+    c.release("operator:device")
+    assert c.acquire("late", root, {"device": ""}) == "owned"
+    assert c.status()[0]["session"] == "operator:other"
 
 
 def test_cancel_before_or_after_promotion(project):

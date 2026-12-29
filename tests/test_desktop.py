@@ -16,21 +16,35 @@ def test_board(project):
         assert client.post(
             "/api", json=dict(op="Add", project="lab", title="Task")
         ).is_success
-        assert client.get("/api").json()["tasks"][0]["title"] == "Task"
+        # Without a project, as from an old shortcut, it only says which there are.
+        assert client.get("/api").json() == {"projects": [{"name": "lab", "archived": 0}]}
+        shown = lambda: client.get("/api?project=lab").json()
+        assert shown()["tasks"][0]["title"] == "Task"
         assert client.post("/api", json=dict(op="Ready", task=1)).is_success
-        assert client.get("/api").json()["tasks"][0]["stage"] == "Ready"
+        assert shown()["tasks"][0]["stage"] == "Ready"
         with p.c.transaction() as db:
             b.log(db, 1, "operator", "original")
             for i in range(501):
                 b.log(db, 2, "operator", str(i))
             b.log(db, 1, "operator", "new")
-        assert "history" not in client.get("/api").json()
+        assert "history" not in shown()
         assert "Add note" not in client.get("/").text
-        note = {"op": "Note", "task": 1, "text": "unwanted"}
-        assert client.post("/api", json=note).status_code == 400
+        # The tray does the rest. The board's key does not reach it, or any other change.
+        for op in ("Note", "Top", "Pause", "Cancel", "Release", "Recover", "Reserve", "Close", "Archive", "Register", ""):
+            answer = client.post("/api", json={"op": op, "task": 1})
+            assert (answer.status_code, answer.json()) == (400, f"Unknown action: {op}")
         history = client.post("/api", json=dict(op="History", task=1)).json()
         assert [h["body"] for h in history[:2]] == ["new", "original"]
         assert all(h["task"] == 1 for h in history)
+
+
+def test_stop_passes_on_the_worker_it_was_meant_for(project, monkeypatch):
+    factory, asked = Factory(Board(project[0].c), {}), []
+    monkeypatch.setattr(factory, "stop", lambda *args: asked.append(args))
+    with TestClient(web(factory, "test"), headers={"x-tossup": "test"}) as client:
+        assert client.post("/api", json={"op": "Stop", "task": 1, "run": "one"}).is_success
+        assert client.post("/api", json={"op": "Stop", "task": 1}).is_success
+    assert asked == [(1, "one"), (1, None)]
 
 
 def test_project_scope_and_scheduling(project):
