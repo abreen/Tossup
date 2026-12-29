@@ -15,7 +15,7 @@ from starlette.routing import Route
 
 from .board import EVIDENCE, Board
 from .core import Refused
-from .tray import Operator, board_icon, summary
+from .tray import Operator, board_icon, notifier
 from .workers import Factory
 
 
@@ -213,9 +213,11 @@ def desktop(home, c, settings):
         query = urlencode({"project": project})
         webbrowser.open(f"http://127.0.0.1:{port}/?{query}#{key}")
 
+    notify = notifier(show)
+
     def quit_app(icon):
         if factory.pause() or operator.jobs - {"discover"}:
-            icon.notify("Finish active work before quitting")
+            notify(["Finish active work before quitting"])
             return
         server.should_exit = True
         icon.stop()
@@ -238,7 +240,7 @@ def desktop(home, c, settings):
                 factory.pump()
                 icon.update_menu()
                 if lines := operator.changes():
-                    icon.notify(summary(lines))
+                    notify(lines)
                 operator.loop_error = ""
             except Exception as error:  # A busy database must not stop the queue.
                 operator.loop_error = f"Retrying after an error: {error}"

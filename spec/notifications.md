@@ -23,10 +23,11 @@ Nothing is shown for:
   names the new owner.
 - Anything that changes and changes back within two seconds
 
-Long titles are shortened. When there are too many changes to show, the last
-line says how many are left. Selecting a notification does not open the board.
+The first change is the headline, with up to four more under it. Long titles are
+shortened, and the last line says how many changes are left out. Windows shows
+one notification at a time, so later ones can wait a few seconds. Selecting one
+opens the board, as clicking the [tray](tray.md) icon does.
 
 Tossup has no setting for these. Mute them in Windows Settings, under System >
-Notifications. Windows names a tray notification after the program that sent it,
-so they appear there as **Python**. Muting that can also mute other apps that
-use the same Python.
+Notifications, where they are listed as Tossup. `setup.ps1` registers that name
+and the icon. Without it, Windows may show another name or nothing.

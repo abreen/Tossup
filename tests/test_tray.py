@@ -252,12 +252,10 @@ def test_reservation_notifications(project):
     assert op.changes() == []
 
 
-def test_notification_fits_windows():
-    units = lambda text: len(text.encode("utf-16-le")) // 2
-    assert summary(["One", "Two\nlines"]) == "One\nTwo lines"
-    assert units(summary(["\U0001f600" * 200])) <= 255
-    for lines in (["\U0001f600" * 200] * 5, ["x" * 200] * 12, [f"Line {i}" for i in range(60)]):
-        text = summary(lines)
-        shown = text.split("\n")
-        assert units(text) <= 255
-        assert shown[-1] == f"and {len(lines) - len(shown) + 1} more"
+def test_notification_text():
+    assert summary(["One"]) == ("One", "")
+    assert summary(["One", "Two\nlines\x00", "Three"]) == ("One", "Two lines\nThree")
+    first, rest = summary(["x" * 200] * 5)
+    assert len(first) == 90 and [len(line) for line in rest.split("\n")] == [45] * 4
+    _, rest = summary([f"Line {i}" for i in range(9)])
+    assert rest == "Line 1\nLine 2\nLine 3\nand 5 more"

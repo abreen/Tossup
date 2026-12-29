@@ -4,6 +4,7 @@ import ctypes
 import json
 import threading
 import time
+from html import escape
 from pathlib import Path
 
 import pystray
@@ -121,20 +122,41 @@ def form(title, fields):
 
 
 def summary(lines):
-    """One notification. Windows allows 255 UTF-16 units, and pystray fails on more."""
+    """A headline and the text under it. Windows shows four short lines there."""
+    # XML allows no control characters, and a title can have any.
+    lines = ["".join(c for c in " ".join(line.split()) if c.isprintable()) for line in lines]
+    first, *rest = lines
+    if len(rest) > 4:
+        rest = rest[:3] + [f"and {len(rest) - 3} more"]
 
-    def fits(text):
-        return len(text.encode("utf-16-le")) <= 2 * 255
+    def cut(line, size):
+        return line if len(line) <= size else line[: size - 1] + "…"
 
-    # A title can be long or have line breaks. The first line always fits.
-    lines = [" ".join(line.split()) for line in lines]
-    lines = [line if len(line) <= 100 else line[:99] + "…" for line in lines]
-    for count in range(len(lines), 1, -1):
-        rest = len(lines) - count
-        text = "\n".join(lines[:count] + ([f"and {rest} more"] if rest else []))
-        if fits(text):
-            return text
-    return "\n".join(lines[:1] + ([f"and {len(lines) - 1} more"] if lines[1:] else []))
+    return cut(first, 90), "\n".join(cut(line, 45) for line in rest)
+
+
+def notifier(clicked):
+    """Notifications through pystray would carry the name of Python. setup.ps1 registers
+    the name and icon for this ID."""
+    from winrt.windows.data.xml.dom import XmlDocument
+    from winrt.windows.ui.notifications import (
+        ToastNotification,
+        ToastNotificationManager,
+    )
+
+    source = ToastNotificationManager.create_toast_notifier("Tossup")
+
+    def notify(lines):
+        body = "".join(f"<text>{escape(text)}</text>" for text in summary(lines) if text)
+        xml = XmlDocument()
+        xml.load_xml(
+            f'<toast><visual><binding template="ToastGeneric">{body}</binding></visual></toast>'
+        )
+        toast = ToastNotification(xml)
+        toast.add_activated(lambda *_: clicked())
+        source.show(toast)
+
+    return notify
 
 
 class Operator:
