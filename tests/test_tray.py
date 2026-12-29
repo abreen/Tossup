@@ -252,6 +252,23 @@ def test_reservation_notifications(project):
     assert op.changes() == []
 
 
+def test_menu_stays_light_without_the_theme_calls(monkeypatch):
+    import ctypes
+
+    from tossup.tray import match_windows
+
+    class Theme:
+        def __init__(self, name):
+            pass
+
+        def __getitem__(self, ordinal):
+            raise AttributeError(ordinal)
+
+    monkeypatch.setattr(ctypes, "WinDLL", Theme)
+    monkeypatch.setattr(ctypes.windll.user32, "SetProcessDpiAwarenessContext", lambda _: 1)
+    match_windows()
+
+
 def test_notification_text():
     assert summary(["One"]) == ("One", "")
     assert summary(["One", "Two\nlines\x00", "Three"]) == ("One", "Two lines\nThree")

@@ -22,5 +22,5 @@ $Id = if ($Family) { "$Family!Tossup" } else { 'Tossup' }
 $Key = "HKCU:\Software\Classes\AppUserModelId\$Id"
 New-Item -Force $Key | Out-Null
 Set-ItemProperty -LiteralPath $Key DisplayName 'Tossup'
-Set-ItemProperty -LiteralPath $Key IconUri "$PSScriptRoot\docs\icon.png"
+Set-ItemProperty -LiteralPath $Key IconUri "$PSScriptRoot\tossup\icon.png"
 Write-Host 'Ready. Open Tossup from the Start menu.'

@@ -14,6 +14,9 @@ The desktop app lives in the Windows notification area. Its menu has:
 - **Factory**: pause, resume and choose the default model
 - **Quit**, which is refused while work is running
 
+The menu is light or dark, as Windows was set when Tossup opened. It and the
+tray's windows follow each display's scaling.
+
 The operator waits in the same queue as agents. The operator can hold a
 separate reservation for each app, and can take over an app that is already
 open if its integration supports that.

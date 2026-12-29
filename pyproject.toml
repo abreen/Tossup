@@ -20,7 +20,7 @@ tossup = "tossup.cli:main"
 packages = ["tossup"]
 
 [tool.setuptools.package-data]
-tossup = ["board.html"]
+tossup = ["board.html", "icon.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

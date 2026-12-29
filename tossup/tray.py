@@ -27,6 +27,20 @@ def board_icon():
     return image.resize((64, 64), Image.Resampling.LANCZOS)
 
 
+def match_windows():
+    """Use the display's scaling and the dark menu. Call this before opening any window."""
+    # Per monitor. Otherwise Windows stretches the menu and forms, which blurs them.
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    # Dark menus have no documented call. Without these the menu stays light.
+    try:
+        theme = ctypes.WinDLL("uxtheme")
+        allow, flush = theme[135], theme[136]  # SetPreferredAppMode, FlushMenuThemes
+    except (AttributeError, OSError):
+        return
+    allow(1)  # Dark when Windows is.
+    flush()
+
+
 def reserve(c, root, targets, pid=None):
     targets = dict(targets)
     if len(targets) != 1:
@@ -85,13 +99,15 @@ def message(text):
     ctypes.windll.user32.MessageBoxW(None, str(text)[:4000], "Tossup", 0x40)
 
 
-def form(title, fields):
+def form(action, fields):
     """Collect all inputs in one tray-owned window."""
     import tkinter as tk
     from tkinter import ttk
 
     window = tk.Tk()
-    window.title(title)
+    window.title("Tossup")
+    icon = Path(__file__).with_name("icon.png")
+    window.iconphoto(False, tk.PhotoImage(master=window, file=icon))
     window.columnconfigure(1, weight=1)
     entries = []
     for i, (label, value) in enumerate(fields):
@@ -111,7 +127,7 @@ def form(title, fields):
         result.extend(entry.get().strip() for entry in entries)
         window.destroy()
 
-    ttk.Button(window, text=title, command=accept).grid(
+    ttk.Button(window, text=action, command=accept).grid(
         row=len(fields), column=1, sticky="e", padx=12, pady=12
     )
     window.bind("<Return>", accept)

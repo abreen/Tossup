@@ -15,7 +15,7 @@ from starlette.routing import Route
 
 from .board import EVIDENCE, Board
 from .core import Refused
-from .tray import Operator, board_icon, notifier
+from .tray import Operator, board_icon, match_windows, notifier
 from .workers import Factory
 
 
@@ -222,6 +222,7 @@ def desktop(home, c, settings):
         server.should_exit = True
         icon.stop()
 
+    match_windows()
     icon = pystray.Icon(
         "Tossup",
         board_icon(),
