@@ -17,8 +17,8 @@ def permitted(board, run, call):
     if server:
         with board.c.transaction() as db:
             if db.execute(
-                "SELECT 1 FROM calls WHERE session=? AND id=?",
-                (run, call["toolCallId"]),
+                "SELECT 1 FROM calls WHERE session=? AND id=? AND server=?",
+                (run, call["toolCallId"], server),
             ).fetchone():
                 return "allow", ""
         raise Refused("Antigravity did not run Tossup's hooks. Update it and try again")
@@ -31,7 +31,11 @@ def converse(factory, process, task, model, prompt):
     def send(**payload):
         print(json.dumps({"jsonrpc": "2.0", **payload}), file=process.stdin, flush=True)
 
+    waiting = None
+
     def request(i, method, **params):
+        nonlocal waiting
+        waiting = i
         send(id=i, method=method, params=params)
 
     request(
@@ -52,8 +56,6 @@ def converse(factory, process, task, model, prompt):
     for line in process.stdout:
         event = json.loads(line)
         i = event.get("id")
-        if "error" in event:
-            raise Refused(event["error"])
         if event.get("method"):
             data = event.get("params", {})
             if event["method"] == "session/request_permission":
@@ -76,6 +78,10 @@ def converse(factory, process, task, model, prompt):
                 if u.get("sessionUpdate") == "agent_message_chunk":
                     messages.append(u["content"].get("text", ""))
             continue
+        if i != waiting:
+            continue
+        if "error" in event:
+            raise Refused(event["error"])
         result = event["result"]
         if i == 1:
             params = dict(cwd=task["tree"], mcpServers=[])  # Its folder lists them.

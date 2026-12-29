@@ -66,6 +66,11 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                     db.execute(f"INSERT INTO {name} SELECT * FROM old_{name}")
                     db.execute(f"DROP TABLE old_{name}")
             db.execute("CREATE INDEX IF NOT EXISTS task_history ON history(task,id)")
+            # The run's process ID and creation time, to find it after Tossup restarts.
+            if not any(
+                r["name"] == "client" for r in db.execute("PRAGMA table_info(tasks)")
+            ):
+                db.execute("ALTER TABLE tasks ADD COLUMN client TEXT DEFAULT ''")
             # Preserve outstanding limits from the original single-window schema.
             if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage'"
@@ -306,7 +311,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             ):
                 model = r["model"] or settings.get("default_model", "")
                 cfg = models.get(model)
-                if not cfg or not cfg.get("enabled"):
+                if not cfg or cfg.get("enabled") is not True:
                     continue
                 if cfg["agent"] in blocked:
                     continue
@@ -326,7 +331,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                     if candidate:
                         recycle = dict(candidate)
                 db.execute(
-                    "UPDATE tasks SET stage='Working',model=?,run=?,report='' WHERE id=?",
+                    "UPDATE tasks SET stage='Working',model=?,run=?,report='',client='' WHERE id=?",
                     (model, run, r["id"]),
                 )
                 return dict(r, run=run, model=model, stage="Working", recycle=recycle)
@@ -641,9 +646,16 @@ CREATE TABLE IF NOT EXISTS usage_windows(
 
     @staticmethod
     def same_action(a, b):
-        return {k: v for k, v in a.items() if k != "id"} == {
-            k: v for k, v in b.items() if k != "id"
-        }
+        """A repeated request has new IDs. Codex keeps them, and a start time, in the details."""
+        ids = ("itemId", "threadId", "turnId", "approvalId", "startedAtMs")
+
+        def operation(request):
+            r = {k: v for k, v in request.items() if k != "id"}
+            if isinstance(r.get("details"), dict):
+                r["details"] = {k: v for k, v in r["details"].items() if k not in ids}
+            return r
+
+        return operation(a) == operation(b)
 
     def answer(self, i, decision, reason=""):
         if decision not in ("allow", "deny"):

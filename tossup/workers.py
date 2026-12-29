@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import psutil
@@ -208,57 +209,125 @@ def connections(settings, agent, home):
     return flags
 
 
-def kill(process, apps=()):
-    """Stop a client and its children, except applications its Tossup server opened."""
+def kill(known, apps=()):
+    """Stop processes and their children, except applications a Tossup server opened. Each is
+    known by its ID and creation time. Return those still running."""
     keep = {p.pid for app in apps if hasattr(app, "process") and (p := app.process())}
-    family = []
+    family = {}
 
     def collect(p):
-        if p.pid not in keep:
-            for child in p.children():
-                collect(child)
-            family.append(p)
-
-    try:
-        collect(psutil.Process(process.pid))
-    except psutil.NoSuchProcess:
-        pass
-    for p in family:
+        if p.pid in keep:
+            return
         try:
-            p.kill()
+            family[p] = p.create_time()
+            children = p.children()
+        except psutil.NoSuchProcess:  # The others still have to stop.
+            return
+        for child in children:
+            collect(child)
+
+    for pid, born in known:
+        try:
+            p = psutil.Process(pid)
+            if p.create_time() == born:  # Windows reuses process IDs.
+                collect(p)
         except psutil.NoSuchProcess:
             pass
-    psutil.wait_procs(family, 10)
+    for p in family:
+        with suppress(psutil.Error):
+            p.kill()
+    with suppress(psutil.AccessDenied):
+        psutil.wait_procs(family, 10)
+    return [[p.pid, born] for p, born in family.items() if p.is_running()]
+
+
+def approval(method, details, item):
+    """A Codex request for the board, or None if it cannot show what would be allowed."""
+    request = dict(method=method, details=details)
+    if item:
+        request["item"] = {
+            k: v for k, v in item.items() if k not in ("id", "type", "status")
+        }
+    item = item or {}
+    if method == "item/fileChange/requestApproval":
+        if not item.get("changes"):
+            return None
+        if details.get("grantRoot"):
+            request["lasts"] = "Until this session ends"
+    elif method == "item/commandExecution/requestApproval":
+        # Codex does not say what it would type into a running command.
+        if details.get("kind") == "writeStdin" or not (
+            details.get("command")
+            or details.get("networkApprovalContext")
+            or item.get("command")
+        ):
+            return None
+    elif method == "item/permissions/requestApproval":
+        request["lasts"] = "Until this turn ends"
+    return request
 
 
 class Factory:
     def __init__(self, board, settings):
         self.board = board
         self.settings = settings
-        self.running = {}
         self.active = set()
         self.cancelled = set()
         self.paused = True
+        self.lock = threading.Lock()
+        self.closing = threading.Lock()
 
     def pump(self):
-        if not self.paused and (task := self.board.take(self.settings)):
-            self.active.add(task["id"])
-            threading.Thread(target=self.work, args=(task,), daemon=True).start()
+        with self.lock:  # Pausing or quitting now waits until the task counts as active.
+            if self.paused or not (task := self.board.take(self.settings)):
+                return
+            self.active.add(task["run"])
+        threading.Thread(target=self.work, args=(task,), daemon=True).start()
 
-    def stop(self, task):
-        if task in self.active:
-            self.cancelled.add(task)
-            if p := self.running.get(task):
-                kill(p, self.board.c.apps.values())
+    def pause(self):
+        """Start nothing more. Return whether a worker is still running."""
+        with self.lock:
+            self.paused = True
+            return bool(self.active)
+
+    def stop(self, task, run=None):
+        with self.lock:
+            with self.board.c.transaction() as db:
+                current = self.board.get(db, task, ["Working"])["run"]
+            if run is not None and run != current:
+                raise Refused("The task has changed. Reopen it to continue.")
+            run = current
+            if active := run in self.active:
+                self.cancelled.add(run)
+        if not active:  # Tossup restarted, or an earlier attempt failed.
+            self.close(run)
+            self.board.end(run, "Operator reconciled interrupted worker")
+            return
+        try:
+            self.close(run)
+        finally:
             with self.board.c.transaction() as db:
                 db.execute(
-                    "UPDATE permissions SET decision='deny',reason='Stopped' WHERE task=? AND decision IS NULL",
-                    (task,),
+                    "UPDATE permissions SET decision='deny',reason='Stopped' WHERE run=? AND decision IS NULL",
+                    (run,),
                 )
-        else:
+
+    def close(self, run):
+        """Stop a run's client. Anything that survives stays on record for the next attempt."""
+        with self.closing:
             with self.board.c.transaction() as db:
-                r = self.board.get(db, task, ["Working"])
-            self.board.end(r["run"], "Operator reconciled interrupted worker")
+                row = db.execute(
+                    "SELECT client FROM tasks WHERE run=?", (run,)
+                ).fetchone()
+            known = json.loads(row["client"] or "[]") if row else []
+            left = kill(known, self.board.c.apps.values())
+            with self.board.c.transaction() as db:
+                db.execute(
+                    "UPDATE tasks SET client=? WHERE run=?", (json.dumps(left), run)
+                )
+        if left:
+            pids = ", ".join(str(pid) for pid, _ in left)
+            raise Refused(f"Could not stop process {pids}. Close it, then try again")
 
     def work(self, t):
         error = ""
@@ -281,7 +350,9 @@ class Factory:
                 "Work only on the task branch. Use Tossup for reservations. Commit, release and call task_finish for review, or task_ask and stop. Never merge or push.\n"
                 + "\n".join([t["title"], t["brief"], *history])
             )
-            path = tree / self.settings.get("factory_prompt", "")
+            path = (tree / self.settings.get("factory_prompt", "")).resolve()
+            if not path.is_relative_to(tree.resolve()):
+                raise Refused("factory_prompt must be inside the worktree")
             if path.is_file():  # Relative to the worktree, so each project has its own.
                 prompt = path.read_text("utf8") + "\n" + prompt
             env = dict(
@@ -329,7 +400,7 @@ class Factory:
             else:
                 raise Refused("Unverified client")
             with (Path(env["TOSSUP_HOME"]) / f"worker-{t['id']}.log").open("a") as log:
-                if t["id"] in self.cancelled:
+                if run in self.cancelled:
                     raise Refused("Stopped before launch")
                 p = subprocess.Popen(
                     args,
@@ -343,29 +414,37 @@ class Factory:
                     encoding="utf8",
                     errors="replace",
                 )
-                self.running[t["id"]] = p
                 try:
-                    if t["id"] in self.cancelled:
-                        raise Refused("Stopped during launch")
-                    if agent == "codex":
-                        self.codex(p, t, cfg, prompt)
-                    elif agent == "antigravity":
-                        from .acp import converse
+                    born = psutil.Process(p.pid).create_time()
+                    self.update(t, client=json.dumps([[p.pid, born]]))
+                except psutil.NoSuchProcess:
+                    pass
+                except Exception:  # Nothing could find it later.
+                    p.kill()
+                    raise
+                if run in self.cancelled:
+                    raise Refused("Stopped during launch")
+                if agent == "codex":
+                    self.codex(p, t, cfg, prompt)
+                elif agent == "antigravity":
+                    from .acp import converse
 
-                        converse(self, p, t, cfg, prompt)
-                    else:
-                        with p.stdin:
-                            p.stdin.write(prompt)
-                        self.claude(p, t)
-                    if p.wait(timeout=20):
-                        raise Refused("Client exited with an error")
-                    # It finished its turn. A stopped client can leave an application working.
-                    self.board.c.settle(run)
-                finally:
-                    self.running.pop(t["id"], None)
-                    kill(p, self.board.c.apps.values())
+                    converse(self, p, t, cfg, prompt)
+                else:
+                    with p.stdin:
+                        p.stdin.write(prompt)
+                    self.claude(p, t)
+                if p.wait(timeout=20):
+                    raise Refused("Client exited with an error")
         except Exception as exc:
             error = str(exc)
+        try:
+            self.close(run)
+        except Exception as exc:  # The task stays Working until Stop succeeds.
+            self.active.discard(run)
+            with self.board.c.transaction() as db:
+                self.board.log(db, t["id"], "factory", f"{error} {exc}".strip())
+            return
         try:
             for request in self.board.c.status():
                 if request["session"] == run:
@@ -383,8 +462,8 @@ class Factory:
                     except Exception as exc:
                         error = f"{error} Recording collection failed: {exc}".strip()
         self.board.end(run, error)
-        self.active.discard(t["id"])
-        self.cancelled.discard(t["id"])
+        self.active.discard(run)
+        self.cancelled.discard(run)
 
     def update(self, t, **values):
         with self.board.c.transaction() as db:
@@ -458,6 +537,10 @@ class Factory:
             raise Refused("Worker interrupted")
 
     def codex(self, p, t, cfg, prompt):
+        step = 1  # Each of the four requests waits for the reply to the one before.
+        thread = turn = None
+        items = {}
+
         def send(**message):
             print(json.dumps(message), file=p.stdin, flush=True)
 
@@ -474,11 +557,12 @@ class Factory:
             method = event.get("method")
             data = event.get("params", {})
             i = event.get("id")
-            if i == "denied" and not method:  # The turn may no longer take messages.
-                continue
-            if "error" in event:
-                raise Refused(event["error"])
             if not method:
+                if i != step:  # Such as a turn that no longer takes messages.
+                    continue
+                step += 1
+                if "error" in event:
+                    raise Refused(event["error"])
                 result = event["result"]
                 if i == 1:
                     send(method="initialized")
@@ -544,9 +628,17 @@ class Factory:
                 if i == 4:
                     turn = result["turn"]["id"]
             elif i is not None:
-                decision, reason = self.board.ask(
-                    t["run"], dict(method=method, details=data)
-                )
+                if method != "mcpServer/elicitation/request" and not method.endswith(
+                    "/requestApproval"
+                ):
+                    send(id=i, error=dict(code=-32601, message="Unsupported request"))
+                    continue
+                item = items.get((data.get("threadId"), data.get("itemId")))
+                if request := approval(method, data, item):
+                    decision, reason = self.board.ask(t["run"], request)
+                else:
+                    decision = "deny"
+                    reason = "Tossup cannot show the operator what this would do"
                 allow = decision == "allow"
                 if not allow and reason:
                     # A denial has no room for a reason. Sent first, they arrive together.
@@ -566,21 +658,24 @@ class Factory:
                     reply = dict(
                         permissions=data["permissions"] if allow else {}, scope="turn"
                     )
-                elif method.endswith("/requestApproval"):
-                    reply = dict(decision="accept" if allow else "decline")
                 else:
-                    send(id=i, error=dict(code=-32601, message="Unsupported request"))
-                    continue
+                    reply = dict(decision="accept" if allow else "decline")
                 send(id=i, result=reply)
-            elif (
-                method == "item/completed"
-                and data.get("item", {}).get("type") == "agentMessage"
-            ):
-                with self.board.c.transaction() as db:
-                    self.board.log(db, t["id"], "assistant", data["item"]["text"])
+            elif method == "item/started":
+                items[data["threadId"], data["item"]["id"]] = data["item"]
+            elif method == "item/fileChange/patchUpdated":
+                if item := items.get((data["threadId"], data["itemId"])):
+                    item["changes"] = data["changes"]
+            elif method == "item/completed":
+                items.pop((data["threadId"], data["item"]["id"]), None)
+                if data["item"].get("type") == "agentMessage":
+                    with self.board.c.transaction() as db:
+                        self.board.log(db, t["id"], "assistant", data["item"]["text"])
             elif method == "account/rateLimits/updated":
                 self.codex_limits(data.get("rateLimits") or {})
             elif method == "turn/completed":
+                if (data["threadId"], data["turn"]["id"]) != (thread, turn):
+                    continue  # A subagent has its own thread.
                 if data["turn"]["status"] != "completed":
                     raise Refused(str(data["turn"]))
                 p.stdin.close()

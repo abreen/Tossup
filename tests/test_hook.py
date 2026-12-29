@@ -409,7 +409,10 @@ def test_codex_worker_hears_why_it_was_denied(project):
         dict(id="denied", error=dict(message="cannot steer")),
         dict(id=8, method="mcpServer/elicitation/request", params=unmatched),
         dict(id=9, method="item/commandExecution/requestApproval", params=asked),
-        dict(method="turn/completed", params=dict(turn=dict(status="completed"))),
+        dict(
+            method="turn/completed",
+            params=dict(threadId="thread", turn=dict(id="turn", status="completed")),
+        ),
     ]
     answers = iter([("deny", "Keep the data"), ("deny", "Not now"), ("allow", "")])
     board = SimpleNamespace(c=p.c, ask=lambda *_: next(answers))

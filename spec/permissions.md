@@ -4,9 +4,12 @@ When a [worker](workers.md)'s client will not run something by itself, the
 operator is asked on the [board](board.md). The task moves to Needs you and the
 worker waits.
 
-The request shows exactly what would run, as plain text. Allowing applies to
-that one request. Denying needs a reason, which the agent sees. A request that
-nobody answers is denied after 50 minutes.
+The request shows exactly what would run or change, as plain text. If Tossup
+cannot show it, the request is refused without asking and the agent is told why.
+
+Allowing applies to that one request. When Codex asks for wider access instead,
+the request says how long it lasts. Denying needs a reason, which the agent
+sees. A request that nobody answers is denied after 50 minutes.
 
 ## Asking again
 

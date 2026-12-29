@@ -2,7 +2,7 @@
 
 The factory gives queued [tasks](tasks.md) to agents. It is experimental. It
 starts paused every time Tossup opens, and is resumed and paused in the
-[tray](tray.md). Pausing lets running workers finish.
+[tray](tray.md). Pausing lets running workers finish. No task starts after it.
 
 It takes the first task in the queue that can start. A task is passed over when:
 

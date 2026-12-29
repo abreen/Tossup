@@ -10,7 +10,7 @@ client uses an API key.
 
 It starts with the task's title, description, and everything the operator and
 earlier workers wrote. A project can add instructions with
-[`factory_prompt`](settings.md#factory).
+[`factory_prompt`](settings.md#factory), a file inside its worktree.
 
 | Client | How it runs |
 | --- | --- |
@@ -27,8 +27,12 @@ Antigravity workers use their own settings folder, `antigravity` in the
 Antigravity settings do not apply to them.
 
 Stopping a worker closes the client and what it started, except apps that
-Tossup opened. A reservation with an unfinished call stays for
-[recovery](recovery.md).
+Tossup opened. This also works after Tossup was restarted. If something does not
+close, Stop says which process and the task stays Working, so it can be tried
+again. A Stop meant for an earlier run of the task is refused.
+
+A reservation with an unfinished call stays for [recovery](recovery.md), even if
+the client ended normally.
 
 The client's error output is kept in `worker-NUMBER.log` in the
 [profile](profile.md).
