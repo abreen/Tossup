@@ -25,7 +25,8 @@ A [permission request](permissions.md) is shown first, with Allow and Deny. A ne
 ## Stuck
 
 The page says whether you stopped the agent or something went wrong, and why.
-The card and the heading read Stopped or Stuck.
+The card and the heading read Stopped or Stuck. If the agent had asked a
+question first, the page shows that too.
 
 If the agent left an app that needs [recovery](recovery.md), the page names it
 and says what to do. That goes away once the app is recovered.

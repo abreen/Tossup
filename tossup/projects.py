@@ -365,7 +365,7 @@ def asset_tools(api, c, who):
 
     @api.tool()
     def checkout(paths: list[str]) -> dict:
-        """Claim files or folders as one batch for this worktree."""
+        """Claim files or folders as one batch for this worktree, before changing or creating them."""
         return projects.assets(who()[1], "claim", paths)
 
     @api.tool()
@@ -375,4 +375,5 @@ def asset_tools(api, c, who):
 
     @api.tool()
     def claims() -> dict:
+        """Every claimed file in this project and the worktree that has it."""
         return projects.assets(who()[1], "list")

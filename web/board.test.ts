@@ -148,6 +148,9 @@ test("a stopped task is told apart from one that got stuck", () => {
   expect([waitingKind(failed), stuckReason(failed), report(failed)]).toEqual(["Stuck", "Two\nlines", ""]);
   const said = task("Stuck", { outcome: "Stuck ", report: "Stuck No license", reported: 3, started: 2 });
   expect([stuckReason(said), report(said)]).toEqual(["", "No license"]);
+  const asked = task("Stuck", { outcome: "Stuck Unconfirmed", report: "Needs you Recover it?", reported: 3, started: 2 });
+  expect([stuckReason(asked), report(asked)]).toEqual(["Unconfirmed", "Recover it?"]);
+  expect(report({ ...asked, started: 4 })).toBe("");
   const row = (body: string): Entry => ({ author: "factory", body, at: 1, id: 1 });
   expect(historyItems([row("Unmerged Branch\nmoved"), row("Stopped "), row("Reserved device"), row("Stuck No client")])
     .map(({ label, message }) => [label, message])).toEqual([

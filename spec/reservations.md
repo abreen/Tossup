@@ -33,7 +33,9 @@ Tools](mcp-tools.md)).
 | `recovery` | The outcome is unknown. See [Recovery](recovery.md) |
 
 When an action is refused with nothing half done, the reservation returns to
-its last known state. Any other failure leads to `recovery`.
+its last known state. Any other failure leads to `recovery`. The
+session's calls and actions are then refused, and it is told to stop and ask the
+operator.
 
 ## Release
 

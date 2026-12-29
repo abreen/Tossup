@@ -1333,6 +1333,17 @@ def test_a_stopped_task_says_so(tossup, tmp_path):
     assert "You stopped the agent." in words.inner_text()
 
 
+def test_a_stuck_task_shows_what_its_agent_asked(tossup):
+    task, = tossup.add("Stuck", "One")
+    for author, body in (("factory", "Started"), ("worker", "Needs you Please recover Blender"), ("factory", "Stuck Unconfirmed")):
+        tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,?,?)", task, time.time(), author, body)
+    page = tossup.open()
+    page.locator("#waiting .card").click()
+    quotes = page.locator(".body .quote")
+    quotes.first.wait_for()
+    assert quotes.all_inner_texts()[:2] == ["Stuck\nUnconfirmed", "Question\nPlease recover Blender"]
+
+
 def test_a_permission_request_is_shown_exactly(tossup):
     task, = tossup.add("Working", "One")
     command = "rm **/_old_/*.py `x` # not a heading"

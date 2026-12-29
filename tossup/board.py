@@ -588,7 +588,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             if left:
                 names = ", ".join(json.loads(left[0]))
                 if not error and not stopped:
-                    error = f"The agent ended without releasing {names}"
+                    error = f"Tossup could not confirm that the agent had finished with {names}"
             stage = "Stuck" if error or stopped else r["report"] or "Needs you"
             if stage == "Review" and not tip:
                 stage, error = "Stuck", problem or "The agent submitted its work as it closed. Add it to the queue to submit again"

@@ -896,10 +896,13 @@ function quote(heading: string, text: string | Node, mine = false) {
   return box;
 }
 
+/** What the agent of a stuck task asked before something went wrong. */
+const askedFirst = (task: Task) => task.report?.startsWith("Needs you ") ? report(task) : "";
+
 /** Why a stuck task needs the operator, and what to do about it. */
 function stuckText(task: Task): string {
   const stopped = wasStopped(task), held = task.held ?? [];
-  const parts = [stuckReason(task), report(task)];
+  const parts = [stuckReason(task), askedFirst(task) ? "" : report(task)];
   if (stopped) parts.unshift("You stopped the agent." + (task.tree ? " Its work so far is kept." : ""));
   if (held.length) parts.push(held.join(", ") + (held.length > 1 ? " are" : " is") + " still reserved. Check the app, then choose Recover in the Tossup tray menu.");
   return parts.filter(Boolean).join("\n") || "The agent gave no reason. Its last messages are in the history.";
@@ -988,6 +991,7 @@ function drawTask(task: Task, entries: Entry[]) {
     check();
     main.push(question ? quote("Question", report(task) || "The agent finished without a question or a report. Its last messages are in the history.")
       : quote(waitingKind(task), stuckText(task)));
+    if (!question && askedFirst(task)) main.push(quote("Question", askedFirst(task)));
     reply = { heading: question ? "Your answer" : "Instructions (optional)", box, input: words };
     actions.push(send);
   } else if (stage === "Working" || stage === "Merging") {

@@ -105,6 +105,25 @@ def test_a_refused_release_says_why(project, client):
     assert [r["phase"] for r in c.status()] == ["owned"]
 
 
+def test_agents_are_told_how_to_use_tossup(project):
+    import asyncio
+
+    from tossup.cli import server
+
+    f = factory_for(project)
+    c, root = f.board.c, project[1]
+    _, run = working(f, "[]")
+    f.update(dict(run=run), tree=str(root))
+    c.apps["device"] = SimpleNamespace(instructions="Device: the target is a file.")
+    api = server(c, run, root)
+    tools = {t.name: t.description for t in asyncio.run(api.list_tools())}
+    assert "task_ask" in tools and "status" in tools
+    assert not [name for name, about in tools.items() if not about]
+    assert api.instructions.endswith("Device: the target is a file.")
+    # Codex cuts the rest off.
+    assert len(api.instructions.split("\n")[0]) < 240
+
+
 def test_a_missing_client_is_named(project):
     f = factory_for(project, models={"demo": dict(agent="claude", enabled=True, exe="no-such-client")})
     queued(f)

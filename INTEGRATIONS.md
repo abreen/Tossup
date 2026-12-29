@@ -58,6 +58,8 @@ Never report success because time has passed.
 | `tools(api, c, who)` | Add lifecycle tools to Tossup's MCP server. |
 | `tray(operator, name, row)` | Return a `pystray` menu item. `row` is the operator's reservation or `None`. |
 
+Set `instructions` on the class to a few lines of text to tell agents what they cannot guess, such as what the target is. Tossup's MCP server adds it to its own instructions. Give each tool a docstring, because some clients show agents little else.
+
 Add a tool only for something the app's own MCP server cannot do safely, such as closing it. Blender adds this one:
 
 ```python
