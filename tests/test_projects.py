@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import time
 
@@ -193,3 +194,19 @@ def test_replaced_worktree_claim(project):
     p.unclaim("lab", "one.bin")
     p.unclaim("lab", "two.bin")
     assert p.assets(root, "list") == {}
+
+
+def test_git_while_stdin_is_being_read(project):
+    """An MCP server is always reading its stdin. Git must not wait for that read."""
+    code = (
+        "import os,sys,threading,time; from tossup.projects import git;"
+        "threading.Thread(target=sys.stdin.buffer.raw.read,args=(1,),daemon=True).start();"
+        "time.sleep(0.5); git(sys.argv[1],'status'); os._exit(0)"
+    )
+    args = [sys.executable, "-c", code, str(project[1])]
+    p = subprocess.Popen(args, stdin=subprocess.PIPE)
+    try:
+        assert p.wait(10) == 0
+    finally:
+        p.stdin.close()
+        p.wait(10)

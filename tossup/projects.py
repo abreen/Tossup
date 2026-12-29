@@ -15,6 +15,8 @@ from .core import Refused
 def git(root, *args):
     result = subprocess.run(
         ["git", "-C", root, *args],
+        # On Windows, Git freezes on the pipe an MCP server is reading.
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         encoding="utf8",
         timeout=1800,
