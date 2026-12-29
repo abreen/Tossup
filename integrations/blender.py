@@ -13,8 +13,95 @@ import psutil
 
 from tossup.core import Refused
 
+# Runs inside Blender ahead of every request. The record of what was last loaded or saved stays
+# there, because the owner's own loads and saves have to update it too.
+INSIDE = '''
+import os, sys, types
+import bpy
+
+kept = sys.modules.setdefault(
+    "tossup_scene",
+    types.SimpleNamespace(seen=None, loading=None, pending=False, refused="", handlers={}))
+
+def disk(path):
+    try:
+        now = os.stat(path)
+    except OSError:
+        return None
+    return [os.path.normcase(os.path.abspath(path)), now.st_size, now.st_mtime_ns]
+
+def is_open(path):
+    return os.path.normcase(bpy.data.filepath) == os.path.normcase(path)
+
+@bpy.app.handlers.persistent
+def load_pre(path, *_):
+    kept.loading = disk(path)
+
+@bpy.app.handlers.persistent
+def load_post(*_):
+    kept.seen = kept.loading
+
+@bpy.app.handlers.persistent
+def save_post(path, *_):
+    if is_open(path):  # Not a saved copy.
+        kept.seen = disk(path)
+
+for handler in (load_pre, load_post, save_post):
+    handler = kept.handlers.setdefault(handler.__name__, handler)
+    installed = getattr(bpy.app.handlers, handler.__name__)
+    if handler not in installed:
+        installed.append(handler)
+
+# A file untouched since Blender started is the one it loaded.
+if kept.seen is None and (now := disk(bpy.data.filepath)) and now[2] < STARTED * 1e9:
+    kept.seen = now
+
+def outdated():
+    now = disk(bpy.data.filepath)
+    if not now or now == kept.seen:
+        return ""
+    return (f"{os.path.basename(bpy.data.filepath)} {'has' if kept.seen else 'may have'} changed on disk"
+        " since Blender opened or saved it. Save it in Blender (bpy.ops.wm.save_mainfile) to keep"
+        " Blender's version, or revert it (bpy.ops.wm.revert_mainfile) to load the file on disk."
+        " Then try again")
+
+def painted():
+    """Saving a scene leaves out painted images, and opening another drops them."""
+    images = [i.name + ("" if i.users else " (unused, so packing does not keep it)")
+        for i in bpy.data.images if i.is_dirty and i.source != "VIEWER"]
+    return "Save, pack or delete these images first: " + ", ".join(images) if images else ""
+
+def unsaved(path):
+    if bpy.data.is_dirty and is_open(path):
+        return "Blender has unsaved work, so ask the operator to do this. " + outdated()
+    if bpy.data.is_dirty or not bpy.data.filepath:
+        return "Blender has unsaved work. Save it before switching"
+    return painted()
+
+def switch(path):
+    kept.refused, kept.pending = "", False
+    if is_open(path) and not outdated():
+        return
+    def load():
+        try:
+            kept.refused = unsaved(path)  # Work may have started since the request.
+            if not kept.refused:
+                bpy.ops.wm.open_mainfile(filepath=path)
+        finally:
+            if not kept.refused and (not is_open(path) or outdated()):
+                kept.refused = "Blender could not open " + path
+            kept.pending = False
+    kept.refused = unsaved(path)
+    if not kept.refused:
+        kept.pending = True
+        bpy.app.timers.register(load, first_interval=.3)
+'''
+
 
 class Blender:
+    # Seconds. A read has to answer well inside a client's hook deadline.
+    read, write = 10, 60
+
     def __init__(self, profile, exe, port=9876, arguments=()):
         self.state = Path(profile) / "blender.json"
         self.exe = Path(exe)
@@ -37,11 +124,21 @@ class Blender:
             raise RuntimeError("Another process has Blender's ID")
         return p
 
-    def run(self, code):
+    def run(self, code, writes=False):
+        """Reading changes nothing, so a Blender too busy to answer is a refusal. When the code
+        writes, the outcome is unknown."""
+        try:
+            return self.send(code, self.write if writes else self.read)
+        except TimeoutError:
+            if writes:
+                raise
+            raise Refused("Blender is busy and did not answer. Try again when it is done")
+
+    def send(self, code, timeout):
         p = self.process()
         if not p:
             raise RuntimeError("Blender is not running")
-        with socket.create_connection(("127.0.0.1", self.port), timeout=60) as s:
+        with socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as s:
             if not any(
                 c.laddr == s.getpeername() and c.raddr == s.getsockname()
                 for c in p.net_connections("tcp")
@@ -51,7 +148,7 @@ class Blender:
                 json.dumps(
                     dict(
                         type="execute",
-                        code="import bpy\n" + code + "\nresult=dict(value=result)",
+                        code=f"STARTED={p.create_time()}\n{INSIDE}\n{code}\nresult=dict(value=result)",
                         strict_json=True,
                     )
                 ).encode()
@@ -138,14 +235,6 @@ class Blender:
                 "The operator has this scene open in another Blender. Ask them to close it"
             )
 
-    def check_images(self):
-        """Saving a scene leaves out painted images, and opening another drops them."""
-        images = self.run(
-            "result=[i.name for i in bpy.data.images if i.is_dirty and i.users and i.source!='VIEWER']"
-        )
-        if images:
-            raise Refused(f"Save or pack these images first: {', '.join(images)}")
-
     def verify(self, root, target):
         file = self.scene(root, target)
         self.check_external(file, unknown=False)
@@ -159,10 +248,12 @@ class Blender:
             return
         file = (root / target).resolve()  # Saving restores a scene moved meanwhile.
         self.check_external(file, unknown=False)
-        self.check_images()
         saved = self.run(
-            f"assert bpy.data.filepath == {str(file)!r}\nresult=list(bpy.ops.wm.save_mainfile())"
+            f"assert is_open({str(file)!r})\nresult=painted() or outdated() or list(bpy.ops.wm.save_mainfile())",
+            writes=True,
         )
+        if isinstance(saved, str):
+            raise Refused(saved)
         if saved != ["FINISHED"]:
             raise RuntimeError("Blender did not save the scene")
         self.verify(root, target)
@@ -181,6 +272,8 @@ class Blender:
         self.state.write_text(json.dumps([pid, p.create_time()]))
         try:
             self.verify(root, target)
+            if changed := self.run("result=outdated()"):
+                raise Refused(changed)
         except Exception:
             self.state.unlink()
             raise
@@ -281,21 +374,21 @@ class Blender:
                 json.dumps([child.pid, psutil.Process(child.pid).create_time()])
             )
         else:
-            current = self.run("result=bpy.data.filepath")
-            if Path(current) != file:
-                if not current or self.run("result=bpy.data.is_dirty"):
-                    raise Refused("Blender has unsaved work. Save it before switching")
-                self.check_images()
-                self.run(
-                    f"bpy.app.timers.register(lambda: (bpy.ops.wm.open_mainfile(filepath={str(file)!r}),None)[1], first_interval=.3)\nresult=True"
-                )
+            self.run(f"switch({str(file)!r})\nresult=True", writes=True)
         deadline = time.monotonic() + 90
         while True:
             try:
-                return self.verify(root, target)
-            except (ConnectionRefusedError, RuntimeError) as error:
-                if not self.process() or time.monotonic() >= deadline:
-                    raise RuntimeError(
-                        f"Blender did not open the scene. Check that its MCP add-on starts by itself: {error}"
-                    )
-                time.sleep(0.3)
+                pending, refused = self.run("result=[kept.pending, kept.refused]")
+                if refused:
+                    break
+                if not pending:
+                    return self.verify(root, target)
+                error = "It is still loading"
+            except (ConnectionRefusedError, RuntimeError) as failure:
+                error = failure
+            if not self.process() or time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"Blender did not open the scene. Check that its MCP add-on starts by itself: {error}"
+                )
+            time.sleep(0.3)
+        raise Refused(refused)
