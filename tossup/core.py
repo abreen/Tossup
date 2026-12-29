@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -31,9 +32,19 @@ class Coordinator:
                 "CREATE TABLE IF NOT EXISTS calls(session TEXT, id TEXT, server TEXT, PRIMARY KEY(session,id))"
             )
             present = {r["name"] for r in db.execute("PRAGMA table_info(calls)")}
-            for name in ("agent", "turn"):
+            for name, kind in (
+                ("agent", "TEXT DEFAULT ''"),
+                ("turn", "TEXT DEFAULT ''"),
+                ("ticket", "TEXT"),
+                ("interrupted", "INTEGER DEFAULT 0"),
+                ("began", "REAL DEFAULT 0"),
+            ):
                 if name not in present:
-                    db.execute(f"ALTER TABLE calls ADD COLUMN {name} TEXT DEFAULT ''")
+                    db.execute(f"ALTER TABLE calls ADD COLUMN {name} {kind}")
+            if "interrupted" not in present:  # The turn once held this mark.
+                db.execute(
+                    "UPDATE calls SET interrupted=1,turn='' WHERE turn='interrupted'"
+                )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS identities(id TEXT PRIMARY KEY, session TEXT, root TEXT)"
             )
@@ -56,7 +67,7 @@ class Coordinator:
                 for r in db.execute(
                     "SELECT "
                     + ("ticket," if tickets else "")
-                    + "session,root,targets,phase, CASE WHEN EXISTS(SELECT 1 FROM calls c WHERE c.session=requests.session AND c.turn='interrupted')"
+                    + "session,root,targets,phase, CASE WHEN EXISTS(SELECT 1 FROM calls c WHERE c.session=requests.session AND c.interrupted)"
                     + " THEN 'Interrupted call. The operator must check the application and use Recover' ELSE reason END AS reason, (SELECT count(*) FROM calls c WHERE c.session=requests.session) AS active FROM requests ORDER BY rowid"
                 )
             ]
@@ -196,48 +207,65 @@ class Coordinator:
         return Path(row["root"]), json.loads(row["targets"]), row["ticket"]
 
     def begin(self, session, server, call, root, agent="", turn=""):
+        own = uuid.uuid4().hex
         with self.transaction() as db:
             path, targets, ticket = self.owner(db, session)
             name = self.servers[server]
             if not call or targets.get(name) is None or Path(root).resolve() != path:
                 raise Refused(f"Acquire {name} in this worktree first")
-            db.execute(
-                "INSERT INTO calls(session,id,server,agent,turn) VALUES(?,?,?,?,?)",
-                (session, call, server, agent, turn),
-            )
+            try:
+                db.execute(
+                    "INSERT INTO calls(session,id,server,agent,turn,ticket,began) VALUES(?,?,?,?,?,?,?)",
+                    (session, call, server, agent, turn, own, time.time()),
+                )
+            except sqlite3.IntegrityError:
+                raise Refused(
+                    "The client reused the ID of a call that has not finished"
+                ) from None
         try:
             if name in self.apps:
                 self.apps[name].verify(path, targets[name])
             with self.transaction() as db:
                 if self.owner(db, session)[2] != ticket:
                     raise Refused("Reservation changed during operation")
+                # The call can start only now, so no earlier report can be about it.
+                if not db.execute(
+                    "UPDATE calls SET began=? WHERE ticket=?", (time.time(), own)
+                ).rowcount:
+                    raise Refused("The call was settled during its check. Try again")
         except Exception:  # The client has not run this call.
-            self.settle(session, call=call)
+            with self.transaction() as db:
+                db.execute("DELETE FROM calls WHERE ticket=?", (own,))
             raise
 
-    def finish(self, session, server, call):
+    # In these, `sent` is when the client's report began. A call recorded after that is a newer
+    # one, even if it has the same ID or turn.
+
+    def finish(self, session, server, call, agent=None, turn=None, sent=None):
+        """An older record may have no turn."""
         with self.transaction() as db:
             if not db.execute(
-                "DELETE FROM calls WHERE session=? AND id=? AND server=?",
-                (session, call, server),
+                "DELETE FROM calls WHERE session=? AND id=? AND server=? AND agent=ifnull(?,agent) AND turn IN ('',ifnull(?,turn)) AND began<=ifnull(?,began)",
+                (session, call, server, agent, turn, sent),
             ).rowcount:
                 raise Refused("Unknown call")
 
-    def settle(self, session, agent=None, call=None, turn=None):
-        """Forget calls their client is known to have returned from."""
+    def settle(self, session, agent=None, turn=None, sent=None):
+        """Forget calls their client is known to have returned from. A turn proves nothing
+        about calls recorded without one."""
         with self.transaction() as db:
             db.execute(
-                "DELETE FROM calls WHERE session=? AND agent=ifnull(?,agent) AND id=ifnull(?,id) AND turn=ifnull(?,turn)",
-                (session, agent, call, turn),
+                "DELETE FROM calls WHERE session=? AND NOT interrupted AND agent=ifnull(?,agent) AND (? IS NULL OR turn=nullif(?,'')) AND began<=ifnull(?,began)",
+                (session, agent, turn, turn, sent),
             )
 
-    def interrupted(self, session, agent, turn, call=None):
+    def interrupted(self, session, agent, turn, call=None, sent=None):
         """Mark one call, or those this agent left open before the given turn. Only completion
         or recovery clears them."""
         with self.transaction() as db:
             db.execute(
-                "UPDATE calls SET turn='interrupted' WHERE session=? AND agent=? AND turn!='' AND (id=? OR turn!=ifnull(?,turn))",
-                (session, agent, call, turn),
+                "UPDATE calls SET interrupted=1 WHERE session=? AND agent=? AND (id=? OR (turn!='' AND turn!=?)) AND began<=ifnull(?,began)",
+                (session, agent, call, turn, sent),
             )
 
     def idle(self, db, session):
@@ -294,7 +322,7 @@ class Coordinator:
             if (
                 expected is not None
                 and not db.execute(
-                    "SELECT 1 FROM requests WHERE session=? AND ticket=? AND phase='owned'",
+                    "SELECT 1 FROM requests WHERE session=? AND ticket=? AND phase IN ('owned','queued')",
                     (session, expected),
                 ).fetchone()
             ):

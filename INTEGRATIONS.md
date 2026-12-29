@@ -28,7 +28,7 @@ The key under `apps` is the resource name. `module` is absolute or relative to t
 | Method | When | What it must do | In Blender |
 | --- | --- | --- | --- |
 | `prepare(root, target)` | A reservation reaches the front of the queue | Open or switch the app. Return once it is ready. Refuse if that would lose unsaved work. | Starts Blender with the scene, or switches the open one. Loads a scene again if its file changed. Waits until the add-on answers. |
-| `verify(root, target)` | Before every native call and lifecycle action | Confirm that the right process has the right target open. Keep it fast. The hook has 60 seconds. | Asks Blender which file is open, and checks that the answer comes from its own process. Refuses after 10 seconds without one. |
+| `verify(root, target)` | Before every native call and lifecycle action | Confirm that the right process has the right target open. Keep it fast. The hook refuses the call after 45 seconds, which includes loading your class. | Asks Blender which file is open, and checks that the answer comes from its own process. Refuses after 10 seconds without one. |
 | `release(root, target)` | The owner releases | Save and check the result. The app may stay open. | Refuses if painted images are unsaved or the file changed outside Blender. Saves the scene and leaves Blender open. |
 
 Each hook, client and the desktop loads its own copy of the class. Keep shared state, such as a process ID, in the profile folder. Store the process creation time too, because Windows reuses IDs.
@@ -39,7 +39,7 @@ The exception type decides what happens next.
 
 - Raise `tossup.core.Refused` when the state is known and nothing is half done. A refused `prepare` ends the reservation. A refused `release` returns it to the owner. The text is shown to the agent, so say what to do next.
 - Any other exception from `prepare`, `release` or `close` means the outcome is uncertain. The resource stays blocked until the operator uses Recover. Let timeouts and lost connections raise.
-- A failed `verify` before a native call only refuses that call.
+- A failed or slow `verify` before a native call only refuses that call.
 
 Never report success because time has passed.
 

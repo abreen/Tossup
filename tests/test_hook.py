@@ -5,6 +5,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+import tomllib
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,17 +15,21 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.shared.memory import create_connected_server_and_client_session
 
+from tossup import cli
 from tossup.cli import (
     Coordinator,
     Refused,
     antigravity,
     antigravity_server,
+    check_clients,
+    check_servers,
+    check_settings,
     hook,
     load,
     server,
 )
 from tossup.projects import git
-from tossup.workers import Factory, connections, hooks
+from tossup.workers import Factory, client_config, connections, hooks
 
 
 def test_hook(tmp_path):
@@ -84,6 +90,8 @@ def test_session_without_wrapper(project):
         number = str(uuid.uuid4())
         event = dict(session_id=session, tool_use_id=number, cwd=str(folder))
         event["tool_name"] = "mcp__tossup__" + tool
+        if sent == codex:  # It sends its turn with every call.
+            event["turn_id"] = "t"
         hook(c, dict(event, hook_event_name="PreToolUse"))
         return use(api, tool, {sent: number}, **args)
 
@@ -304,7 +312,7 @@ def test_antigravity_session(project):
 
 
 def test_antigravity_server_names():
-    servers = {"Blender": "blender", "blender_two": "other", "a.b": "x"}
+    servers = {"Blender": "blender", "blender_two": "blender", "a.b": "x"}
 
     def match(name, server=None):
         return antigravity_server(
@@ -436,3 +444,340 @@ def test_codex_worker_hears_why_it_was_denied(project):
         assert reason in steer["params"]["input"][0]["text"]
         assert "decline" in reply["result"].values()
     assert said[4] == dict(id=9, result=dict(decision="accept"))
+
+
+def tool_event(folder, kind="PreToolUse", tool="app__edit", call="1", **more):
+    e = dict(session_id="s", tool_use_id=call, cwd=str(folder), hook_event_name=kind)
+    return dict(e, tool_name="mcp__" + tool, **more)
+
+
+@pytest.mark.parametrize("kind", ["PostToolUse", "Stop"])
+def test_late_report_spares_a_newer_call(tmp_path, kind):
+    """A call after Recover can have the ID or the turn of the one it replaced."""
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+
+    def start(turn):
+        c.acquire("s", tmp_path, {"device": ""})
+        hook(c, tool_event(tmp_path, turn_id=turn))
+
+    start("first")
+    late = tool_event(tmp_path, kind, turn_id="first")
+    began = time.time()
+    time.sleep(0.05)
+    c.reconcile("s", c.status(tickets=True)[0]["ticket"])
+    start("second")
+    if kind == "PostToolUse":
+        with pytest.raises(Refused, match="Unknown"):
+            hook(c, late)
+    else:
+        hook(c, late, sent=began)
+    assert c.status()[0]["active"] == 1 and not c.status()[0]["reason"]
+    c.reconcile("s", c.status(tickets=True)[0]["ticket"])
+    start("first")
+    # Even the turn matches, but this hook started before the call did.
+    if kind == "PostToolUse":
+        with pytest.raises(Refused, match="Unknown"):
+            hook(c, late, sent=began)
+    else:
+        hook(c, late, sent=began)
+    with pytest.raises(Refused, match="Outstanding"):
+        c.release("s")
+    hook(c, late)
+    c.release("s")
+
+
+def test_claude_completion_after_a_new_prompt(tmp_path):
+    """Claude sends the latest prompt's ID, even for a background subagent's older call."""
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c.acquire("s", tmp_path, {"device": ""})
+    hook(c, tool_event(tmp_path, prompt_id="first", agent_id="helper"))
+    done = tool_event(tmp_path, "PostToolUse", prompt_id="second")
+    with pytest.raises(Refused, match="Unknown"):
+        hook(c, dict(done, agent_id="another"))
+    hook(c, dict(done, agent_id="helper"))
+    c.release("s")
+
+
+def test_a_turn_named_interrupted(tmp_path):
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c.acquire("s", tmp_path, {"device": ""})
+    hook(c, tool_event(tmp_path, turn_id="first"))
+    hook(c, tool_event(tmp_path, "Stop", turn_id="interrupted"))
+    with pytest.raises(Refused, match="Recover"):
+        c.release("s")
+
+
+def test_reused_call_id_is_refused(tmp_path):
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c.acquire("s", tmp_path, {"device": ""})
+    hook(c, tool_event(tmp_path, turn_id="t"))
+    with pytest.raises(Refused, match="reused the ID"):
+        hook(c, tool_event(tmp_path, turn_id="t"))
+    assert c.status()[0]["active"] == 1
+
+
+@pytest.mark.parametrize(
+    "names, clients",
+    [
+        (["one.two", "one_two"], "claude codex antigravity"),
+        (["app", "app__two"], "claude codex antigravity"),
+        (["app", "app_"], "claude codex antigravity"),
+        (["tossup__extra"], "claude codex antigravity"),
+        (["tossup"], "claude codex antigravity"),
+        (["App", "app"], "antigravity"),
+        (["app", "app_two"], "antigravity"),
+        (["Tossup"], "antigravity"),
+        (["tossup_extra"], "antigravity"),
+        (["unreal-mcp", "blender-lab", "Blender", "build"], ""),
+    ],
+)
+def test_ambiguous_server_names(tmp_path, names, clients):
+    servers = {name: name + " app" for name in names}
+    refused = []
+    for client in ("claude", "codex", "antigravity"):
+        try:
+            hooks(client, dict(servers=servers), "home")
+        except Refused as error:
+            assert all(f'"{name}"' in str(error) for name in names)
+            refused.append(client)
+    assert " ".join(refused) == clients
+    c = Coordinator(tmp_path / "db", servers)
+    for sent, clash in (
+        (dict(turn_id="t"), "codex" in refused),
+        (dict(prompt_id="t"), "claude" in refused),
+    ):
+        event = tool_event(tmp_path, tool="tossup__status", **sent)
+        if clash:
+            with pytest.raises(Refused, match="Rename"):
+                hook(c, event)
+        else:
+            hook(c, event)
+    event = antigravity_event(tmp_path, server=names[0])
+    if "antigravity" in refused:
+        with pytest.raises(Refused, match="Rename"):
+            antigravity(servers, event)
+    else:
+        assert antigravity(servers, event)
+
+
+def test_servers_of_one_app_may_look_alike():
+    for client in ("claude", "codex", "antigravity"):
+        check_servers({"one.two": "app", "one_two": "app", "one": "app"}, client)
+
+
+@pytest.mark.parametrize("servers", [{"app": None}, {"": "app"}, {"app": []}])
+def test_malformed_server_map(servers):
+    with pytest.raises(Refused, match="must map"):
+        check_servers(servers, "claude")
+
+
+def run_hook(home, event, client="", folder=None, code=None):
+    """Run the hook as its own process, as clients do."""
+    command = [sys.executable, "-I", *(["-c", code] if code else ["-m", "tossup.cli"])]
+    command += ["hook", str(home), *([client] if client else [])]
+    env = {k: v for k, v in os.environ.items() if k != "TOSSUP_SESSION"}
+    text = event if isinstance(event, bytes) else json.dumps(event).encode()
+    return subprocess.run(command, input=text, capture_output=True, env=env, cwd=folder)
+
+
+def test_malformed_hook_input_is_refused(tmp_path):
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"servers": {"app": "device"}}')
+    good = tool_event(tmp_path, turn_id="t")
+    assert b"Acquire" in run_hook(tmp_path, good).stderr
+
+    def denied(event, client=""):
+        done = run_hook(tmp_path, event, client)
+        assert b"Tossup refused" in done.stderr and b"Traceback" not in done.stderr
+        if client:
+            assert json.loads(done.stdout)["decision"] == "deny"
+        assert done.returncode == (0 if client else 2)
+
+    for bad in (b"null", b"[]", b"{}", b'{"hook_event_name": "PreTo'):
+        denied(bad)
+        denied(bad, "antigravity")
+    for field in ("tool_name", "session_id", "tool_use_id", "cwd"):
+        denied({k: v for k, v in good.items() if k != field})
+    call = antigravity_event(tmp_path)
+    denied(dict(call, conversationId=""), "antigravity")
+    for args in (None, {}, [], dict(ServerName="")):
+        call["toolCall"]["args"] = args
+        denied(call, "antigravity")
+    for servers in ([], "app", None):
+        settings.write_text(json.dumps(dict(servers=servers)))
+        denied(good)
+        denied(antigravity_event(tmp_path), "antigravity")
+
+
+def test_slow_check_is_refused_in_time(tmp_path):
+    """A client may run the call once its own limit for the hook passes."""
+    (tmp_path / "slow.py").write_text(
+        "import time\n"
+        "class App:\n"
+        "    def __init__(self, home): pass\n"
+        "    def prepare(self, *_): pass\n"
+        "    def release(self, *_): pass\n"
+        "    def verify(self, *_): time.sleep(30)\n"
+    )
+    app = {"module": "slow.py", "class": "App", "options": {}}
+    settings = dict(servers={"app": "device"}, apps={"device": app})
+    (tmp_path / "settings.json").write_text(json.dumps(settings))
+    c = load(tmp_path)
+    c.acquire("one", tmp_path, {"device": ""})
+    c.acquire("s", tmp_path, {"device": ""})
+    code = "import tossup.cli as c; c.DEADLINE = 3; c.main()"
+    started = time.monotonic()
+    done = run_hook(tmp_path, antigravity_event(tmp_path), "antigravity", code=code)
+    answer = json.loads(done.stdout)
+    assert done.returncode == 0 and "too long" in answer["reason"]
+    c.reconcile("one", c.status(tickets=True)[0]["ticket"])
+    c.acquire("s", tmp_path, {"device": ""})
+    done = run_hook(tmp_path, tool_event(tmp_path, turn_id="t"), code=code)
+    assert done.returncode == 2 and b"too long" in done.stderr
+    assert time.monotonic() - started < 25
+    # The next call to Tossup in that turn settles the refused one.
+    hook(c, tool_event(tmp_path, tool="tossup__release", call="2", turn_id="t"))
+    c.release("s")
+    for client in ("claude", "codex", "antigravity"):
+        for groups in hooks(client, settings, "home").values():
+            for run in groups[0].get("hooks", groups):
+                assert run["timeout"] == 3 or run["timeout"] > cli.DEADLINE + 10
+
+
+def test_only_claude_can_block_on_a_failed_hook():
+    for client in ("claude", "codex", "antigravity"):
+        for event, groups in hooks(client, dict(servers={}), "home").items():
+            for run in groups[0].get("hooks", groups):
+                blocks = client == "claude" and event == "PreToolUse"
+                assert run.get("onFailure") == ("block" if blocks else None)
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_session_end_spares_a_newer_reservation(tmp_path, monkeypatch, queued):
+    (tmp_path / "settings.json").write_text('{"servers": {"app": "device"}}')
+    c = load(tmp_path)
+    launched = []
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", lambda args, **_: launched.append(args))
+        cli.end_session(tmp_path, c, "s")
+        assert not launched  # Nothing to release
+        if queued:
+            c.acquire("first", tmp_path, {"device": ""})
+        c.acquire("s", tmp_path, {"device": "old"})
+        cli.end_session(tmp_path, c, "s")
+        for row in c.status(tickets=True):
+            c.reconcile(row["session"], row["ticket"])
+        c.acquire("s", tmp_path, {"device": "new"})
+        cli.end_session(tmp_path, c, "s")
+    stale, current = launched
+    assert subprocess.run(stale, capture_output=True).returncode == 2
+    assert c.status()[0]["targets"] == {"device": "new"}
+    assert subprocess.run(current, capture_output=True).returncode == 0
+    assert not c.status()
+    # Sessions started before an upgrade name no ticket.
+    c.acquire("s", tmp_path, {"device": ""})
+    assert subprocess.run(current[:-1], capture_output=True).returncode == 0
+    assert not c.status()
+
+
+def test_call_ids_shared_by_sessions(tmp_path):
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    (tmp_path / "other").mkdir()
+    api = server(c)
+
+    def report(session, folder=tmp_path, **turn):
+        event = tool_event(folder, tool="tossup__status", call="same", **turn)
+        hook(c, dict(event, session_id=session))
+
+    report("one", prompt_id="t")
+    report("two", turn_id="t")
+    with pytest.raises(Refused, match="Another session"):
+        report("three", tmp_path / "other", turn_id="t")
+    assert '"two"' in use(api, "status", {"callId": "same"})
+    assert '"one"' in use(api, "status", {"claudecode/toolUseId": "same"})
+    report("three", turn_id="t")
+    assert '"three"' in use(api, "status", {"callId": "same"})
+
+
+def test_hook_ignores_a_project_with_its_own_tossup(tmp_path):
+    (tmp_path / "settings.json").write_text('{"servers": {"app": "device"}}')
+    fake = tmp_path / "project/tossup"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").write_text("")
+    (fake / "cli.py").write_text("print('hijacked')")
+    settings = dict(servers={"app": "device"})
+    command = hooks("claude", settings, tmp_path)["Stop"][0]["hooks"][0]["command"]
+    event = json.dumps(tool_event(fake.parent, turn_id="t"))
+    done = subprocess.run(
+        command, input=event, capture_output=True, text=True, cwd=fake.parent
+    )
+    assert done.returncode == 2 and "Acquire" in done.stderr
+    config = json.loads(client_config(settings, "claude", tmp_path))
+    assert config["mcpServers"]["tossup"]["args"][:3] == ["-I", "-m", "tossup.cli"]
+
+
+def test_codex_configuration_names(tmp_path):
+    """Codex 0.179 takes these names from its file, but not dots on its command line."""
+    text = "caf\u00e9 \U0001f600"
+
+    def settings(name):
+        native = {name: dict(command="x", env={"A b": text})}
+        return dict(servers={name: "device"}, native=native)
+
+    for name in ("my.app", "plugin:a", "plain-name_1"):
+        read = tomllib.loads(client_config(settings(name), "codex", tmp_path))
+        assert read["mcp_servers"][name]["env"] == {"A b": text}
+        assert set(read["mcp_servers"]) == {name, "tossup"}
+    assert any(
+        x.startswith("mcp_servers.plugin:a={")
+        for x in connections(settings("plugin:a"), "codex", tmp_path)
+    )
+    with pytest.raises(Refused, match="my.app"):
+        connections(settings("my.app"), "codex", tmp_path)
+    for name in ("My Server", "caf\u00e9"):
+        for make in (client_config, connections):
+            with pytest.raises(Refused, match=name):
+                make(settings(name), "codex", tmp_path)
+            make(settings(name), "claude", tmp_path)
+        result = check_clients(settings(name), tmp_path)
+        assert result["claude"] == "ok" and name in result["codex"]
+        model = dict(agent="codex", enabled=True)
+        with pytest.raises(Refused, match=name):
+            check_clients(dict(settings(name), models={"m": model}), tmp_path)
+    broken = dict(servers={"a": "b"}, native={"a": {"command": None}})
+    with pytest.raises(Refused, match="command"):
+        client_config(broken, "codex", tmp_path)
+
+
+def test_check_names_misread_settings():
+    model = dict(agent="codex", model="m", effort="low", label="M", enabled=True)
+    good = dict(running=1, pool=2, usage=90.5, port=18767, open_board=False)
+    good.update(models={"m": model}, default_model="m", factory_prompt="AGENTS.md")
+    check_settings({})
+    check_settings(good)
+    for name, bad in (
+        ("running", "1"),
+        ("running", True),
+        ("running", -1),
+        ("pool", 1.5),
+        ("usage", "90"),
+        ("usage", 101),
+        ("port", 0),
+        ("open_board", "false"),
+        ("default_model", "missing"),
+        ("factory_prompt", 1),
+        ("models", []),
+        ("native", {"app": "command"}),
+    ):
+        with pytest.raises(Refused, match=name):
+            check_settings(dict(good, **{name: bad}))
+    for field, bad in (
+        ("enabled", "false"),
+        ("enabled", 1),
+        ("agent", "gemini"),
+        ("model", 5),
+        ("effort", ["low"]),
+        ("exe", ""),
+    ):
+        with pytest.raises(Refused, match=field):
+            check_settings(dict(good, models={"m": dict(model, **{field: bad})}))

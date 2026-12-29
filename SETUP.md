@@ -113,7 +113,7 @@ Ending a session also releases its apps, except in Antigravity. To use an app yo
 
 ## Connect your agents
 
-Repeat this whenever `servers` or `native` changes. These commands print the entries to add and change nothing:
+Repeat this whenever `servers` or `native` changes, and after updating Tossup. These commands print the entries to add and change nothing:
 
 ```powershell
 & $tool preview claude
@@ -134,7 +134,7 @@ Repeat this whenever `servers` or `native` changes. These commands print the ent
 | Antigravity | each part into the file it names, in `~/.gemini/config` |
 
 1. Remove any other `tossup` entry from project configuration, including existing worktrees. It can take precedence.
-2. Restart open sessions.
+2. Restart open sessions. After an update, also quit and reopen Tossup.
 3. Try each client on something harmless first. A disabled or untrusted hook protects nothing.
 
 Tested with Claude Code 2.1.334, Codex 0.179 and Antigravity CLI 1.6.4. Tossup's hooks also run in the Antigravity app. Its IDE is untested.

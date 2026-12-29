@@ -1,15 +1,19 @@
 # Settings
 
 Settings are in `settings.json` in the [profile](profile.md). Restart Tossup
-and open client sessions after editing them.
+and open client sessions after editing them. `tossup check` names any value
+that has the wrong type or is out of range.
 
 ## Sharing apps
 
 | Key | Meaning |
 | --- | --- |
-| `servers` | Required. Maps each MCP server name to a resource. Several servers can share one. |
+| `servers` | Required. Maps each MCP server name to a resource. Several servers can share one. Names of different apps [must not look alike](hooks.md#server-names). |
 | `native` | How to start those servers, for `tossup preview` and [workers](workers.md). Each must also be in `servers`. |
 | `apps` | [Integrations](integrations.md), by resource: `module`, `class` and `options` |
+
+Codex accepts only letters, digits and `_:@/.-` in the names under `native`, and
+its workers accept no dots. Other clients can still use such a server.
 
 ## Factory
 
