@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 import time
@@ -307,6 +308,284 @@ def test_interrupted_merge(project):
     assert p.c.acquire("agent", root, {"device": ""}) == "owned"
 
 
+def ready(b, title="Next"):
+    """Queue another task and let the factory take it."""
+    settings = dict(models={"demo": dict(agent="local", enabled=True)}, running=1)
+    b.change(b.add("lab", title, model="demo"), "Ready")
+    return b.take(settings)
+
+
+@pytest.mark.parametrize("flag", ["assume-unchanged", "skip-worktree"])
+def test_hidden_edits_are_kept(project, flag):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    (tree / "plain é.txt").write_text("committed")
+    git(tree, "add", ".")
+    git(tree, "commit", "-m", "text")
+    with p.c.transaction() as db:
+        db.execute("UPDATE tasks SET tip=?", (git(tree, "rev-parse", "HEAD"),))
+    git(tree, "update-index", "--" + flag, "plain é.txt", "one.bin")
+    (tree / "plain é.txt").write_text("precious")
+    assert not git(tree, "status", "--porcelain", "--untracked-files=all")
+    for act in (lambda: b.discard(i, ["Intermediate/"]), lambda: b.merge(i)):
+        with pytest.raises(Refused, match="plain é.txt") as refusal:
+            act()
+        assert "one.bin" not in str(refusal.value)
+    assert (tree / "plain é.txt").read_text() == "precious"
+    # An unchanged file is no obstacle, whatever its flag.
+    (tree / "plain é.txt").write_text("committed")
+    b.merge(i)
+    (tree / "plain é.txt").write_text("precious")
+    assert b.prepare(ready(b)) != tree
+    (tree / "plain é.txt").write_text("committed")
+    b.discard(i, ["Intermediate/"])
+    assert not tree.exists()
+
+
+def test_hidden_edits_are_not_submitted(project):
+    p, root = project
+    b = Board(p.c)
+    task = ready(b)
+    tree = b.prepare(task)
+    (tree / "a.txt").write_text("one")
+    git(tree, "add", ".")
+    git(tree, "commit", "-m", "edit")
+    git(tree, "update-index", "--skip-worktree", "a.txt")
+    (tree / "a.txt").write_text("two")
+    b.report(task["run"], "Review", "done")
+    b.end(task["run"])
+    assert b.tasks()[0]["stage"] == "Stuck"
+
+
+def test_sparse_worktree_is_clean(project):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    (tree / "far").mkdir()
+    (tree / "far/away.txt").write_text("x")
+    git(tree, "add", ".")
+    git(tree, "commit", "-m", "folder")
+    git(tree, "sparse-checkout", "set", "near")
+    assert not (tree / "far").exists()
+    with p.c.transaction() as db:
+        db.execute("UPDATE tasks SET tip=?", (git(tree, "rev-parse", "HEAD"),))
+    b.merge(i)
+    b.discard(i, b.discard(i))
+    assert not tree.exists()
+
+
+def test_settings_cannot_hide_edits(project):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    git(root, "config", "status.showUntrackedFiles", "no")
+    (tree / "stray").write_text("new")
+    with pytest.raises(Refused, match="open edits"):
+        b.merge(i)
+    (tree / "stray").unlink()
+    # The same setting would leave ignored files out of the list to confirm.
+    assert b.discard(i) == ["Intermediate/"]
+    monitor = root / ".git/monitor"
+    monitor.write_text("#!/bin/sh\nprintf 'token\\0'\n", newline="\n")
+    monitor.chmod(0o755)
+    git(root, "config", "core.fsmonitor", monitor.as_posix())
+    git(tree, "status")
+    git(tree, "status")
+    (tree / "one.bin").write_bytes(b"precious")
+    assert not git(tree, "status", "--porcelain")
+    with pytest.raises(Refused, match="uncommitted edits"):
+        b.discard(i, ["Intermediate/"])
+    git(tree, "-c", "core.fsmonitor=false", "checkout", "one.bin")
+    b.merge(i)
+    (tree / "stray").write_text("new")
+    assert b.prepare(ready(b)) != tree
+
+
+def test_submodule_edits_are_not_ignored(project):
+    p, root = project
+    b = Board(p.c)
+    git(root.parent, "init", "library")
+    library = root.parent / "library"
+    (library / "code.txt").write_text("one")
+    git(library, "add", ".")
+    author = ("-c", "user.name=Lab", "-c", "user.email=test@example.invalid")
+    git(library, *author, "commit", "-m", "library")
+    task = ready(b)
+    tree = b.prepare(task)
+    local = ("-c", "protocol.file.allow=always")
+    git(tree, *local, "submodule", "add", library.as_posix(), "library")
+    git(tree, "config", "-f", ".gitmodules", "submodule.library.ignore", "all")
+    git(tree, "add", ".")
+    git(tree, "commit", "-m", "library")
+    (tree / "library/code.txt").write_text("two")
+    assert not git(tree, "status", "--porcelain")
+    b.report(task["run"], "Review", "done")
+    b.end(task["run"])
+    assert b.tasks()[0]["stage"] == "Stuck"
+
+
+def test_submission_keeps_to_its_branch(project):
+    p, root = project
+    b = Board(p.c)
+    task = ready(b)
+    tree = b.prepare(task)
+    git(tree, "switch", "-c", "elsewhere")
+    git(tree, "commit", "--allow-empty", "-m", "unrelated")
+    b.report(task["run"], "Review", "done")
+    b.end(task["run"])
+    assert b.tasks()[0]["stage"] == "Stuck"
+    git(tree, "switch", task["branch"])
+    b.change(task["id"], "Resume")
+    settings = dict(models={"demo": dict(agent="local", enabled=True)}, running=1)
+    task = b.take(settings)
+    b.prepare(task)
+    b.report(task["run"], "Review", "done")
+    b.end(task["run"])
+    assert b.tasks()[0]["stage"] == "Review"
+    git(tree, "switch", "-C", "elsewhere")  # The reviewed commit, on another branch.
+    with pytest.raises(Refused, match="branch"):
+        b.merge(task["id"])
+
+
+def test_merging_integrated_work(project):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    git(root, "merge", "--ff-only", b.tasks()[0]["branch"])
+    git(root, "commit", "--allow-empty", "-m", "later")
+    head = git(root, "rev-parse", "HEAD")
+    b.merge(i)
+    assert b.tasks()[0]["stage"] == "Done"
+    assert git(root, "rev-parse", "HEAD") == head
+
+
+def test_claims_and_reuse_exclude_each_other(project, monkeypatch):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    b.merge(i)
+    usable = b.reusable
+
+    def claimed_after(*args):
+        assert usable(*args)
+        with pytest.raises(Refused, match="reused"):
+            p.assets(tree, "claim", ["late.bin"])
+        return True
+
+    monkeypatch.setattr(b, "reusable", claimed_after)
+    task = ready(b)
+    assert b.prepare(task) == tree
+    b.report(task["run"], "Review", "done")
+    b.end(task["run"])
+    b.merge(task["id"])
+    # A claim made after the factory chose this worktree is seen once the fence is up.
+    monkeypatch.setattr(b, "reusable", usable)
+    task = ready(b)
+    assert task["recycle"]["tree"] == str(tree)
+    p.assets(tree, "claim", ["early.bin"])
+    assert b.prepare(task) != tree
+    assert p.assets(tree, "list")["early.bin"] == str(tree)
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_discard_resumes_after_an_interruption(project, registered):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    branch = b.tasks()[0]["branch"]
+    if registered:  # Stopped before Git forgot the worktree.
+        import shutil
+
+        shutil.rmtree(tree)
+    else:
+        killed = """
+import os, sys
+from tossup.board import Board
+from tossup.core import Coordinator
+b = Board(Coordinator(sys.argv[1], {}))
+b.erase = lambda *_: os._exit(7)
+b.discard(int(sys.argv[2]), ["Intermediate/"])
+"""
+        args = [sys.executable, "-c", killed, str(p.c.database), str(i)]
+        assert subprocess.run(args).returncode == 7
+        assert not tree.exists() and b.tasks()
+        (left,) = p.c.status(tickets=True)
+        b.recover(left["session"], left["ticket"])
+    git(root, "branch", "-m", branch, "kept")
+    with pytest.raises(Refused, match="no longer exists"):
+        b.discard(i)
+    git(root, "branch", "-m", "kept", branch)
+    b.discard(i)
+    assert not b.tasks() and not p.c.status() and not p.assets(root, "list")
+    assert str(tree.name) not in git(root, "worktree", "list")
+    assert git(root, "show", branch + ":one.bin") == "one"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows keeps open files")
+def test_discard_resumes_after_an_open_file(project):
+    import shutil
+
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    with (tree / "one.bin").open("rb"):
+        with pytest.raises(Refused):
+            b.discard(i, ["Intermediate/"])
+    assert (tree / "one.bin").exists() and b.tasks()
+    with pytest.raises(Refused, match="no longer a worktree"):
+        b.discard(i, ["Intermediate/"])
+    shutil.rmtree(tree)
+    b.discard(i)
+    assert not b.tasks()
+
+
+def test_discard_refuses_a_moved_worktree(project):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    moved = tree.with_name("moved")
+    git(root, "worktree", "move", str(tree), str(moved))
+    with pytest.raises(Refused, match="moved"):
+        b.discard(i, ["Intermediate/"])
+    assert (moved / "one.bin").exists() and b.tasks()
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_start_interrupted_before_recording_its_worktree(project, monkeypatch, reused):
+    p, root = project
+    b = Board(p.c)
+    if reused:
+        prior, _ = finished(b, p, root)
+        b.merge(prior)
+    task = ready(b)
+    run = board.git
+
+    class Killed(BaseException):
+        pass
+
+    def killed(folder, *args):
+        result = run(folder, *args)
+        if args[:2] == ("worktree", "add") or args[0] == "checkout":
+            raise Killed
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(board, "git", killed)
+        with pytest.raises(Killed):
+            b.prepare(task)
+    b.end(task["run"], "Operator reconciled interrupted worker")
+    trees = {t["id"]: t["tree"] for t in b.tasks()}
+    made = trees[task["id"]]
+    assert made and list(trees.values()).count(made) == 1
+    b.change(task["id"], "Resume")
+    b.change(task["id"], "Backlog")
+    with pytest.raises(Refused, match="Discard"):
+        b.change(task["id"], "Delete")
+    b.discard(task["id"], ["Intermediate/"])
+    assert len(git(root, "worktree", "list").splitlines()) == 1
+
+
 def test_edit_keeps_another_editors_changes(project):
     p, root = project
     b = Board(p.c)
@@ -334,3 +613,96 @@ def test_archived_project_schedules_nothing(project):
     b.change(i, "Edit", title="Edited")
     p.archive("lab", False)
     b.change(i, "Ready")
+
+
+def test_deleted_tasks_leave_nothing(project):
+    p, root = project
+    b = Board(p.c)
+    (root / "shared.txt").write_text("shared")
+    (root / "own.txt").write_text("own")
+    (root / "open.txt").write_text("open")
+    stored = root.parent / "attachments"
+    kept, gone = b.add("lab", "Kept"), b.add("lab", "Gone")
+    b.attach(kept, root, "shared.txt")
+    b.attach(gone, root, "shared.txt")
+    b.attach(gone, root, "own.txt")
+    with p.c.transaction() as db:
+        b.log(db, gone, "attachment", json.dumps(dict(file="../db", name="x")))
+        db.execute("INSERT INTO permissions(run,task,request) VALUES('r',?,'{}')", (gone,))
+        last = db.execute("SELECT max(id) FROM history").fetchone()[0]
+    b.change(gone, "Delete", expected_stage="Backlog")
+    assert [f.read_text() for f in stored.iterdir()] == ["shared"]
+    with p.c.transaction() as db:
+        assert {r[0] for r in db.execute("SELECT task FROM history")} == {kept}
+        assert not db.execute("SELECT 1 FROM permissions").fetchall()
+        # A board still showing the deleted entries must not reach newer ones by number.
+        b.log(db, kept, "operator", "later")
+        assert db.execute("SELECT max(id) FROM history").fetchone()[0] > last
+        permission = "INSERT INTO permissions(run,task,request) VALUES('r',?,'{}')"
+        assert db.execute(permission, (kept,)).lastrowid == 2
+    b.attach(kept, root, "open.txt")
+    if sys.platform == "win32":
+        (held,) = [f for f in stored.iterdir() if f.read_text() == "open"]
+        with held.open("rb"):
+            b.discard(kept)
+        assert list(stored.iterdir()) == [held]
+        assert not b.tasks()
+
+
+def test_discard_deletes_history(project):
+    p, root = project
+    b = Board(p.c)
+    i, tree = finished(b, p, root)
+    (root / "proof.txt").write_text("proof")
+    b.attach(i, root, "proof.txt")
+    b.discard(i, b.discard(i))
+    assert not list((root.parent / "attachments").iterdir())
+    with p.c.transaction() as db:
+        assert not db.execute("SELECT 1 FROM history").fetchall()
+
+
+def test_attaching_a_file_while_it_is_deleted(project, monkeypatch):
+    """The same content is stored just as the only task that used it goes away."""
+    import shutil
+
+    p, root = project
+    b = Board(p.c)
+    (root / "proof.txt").write_text("proof")
+    first, second = b.add("lab", "First"), b.add("lab", "Second")
+    b.attach(first, root, "proof.txt")
+    copy = shutil.copyfile
+
+    def deleted_after_copy(*args):
+        copy(*args)
+        b.change(first, "Delete")
+
+    monkeypatch.setattr(shutil, "copyfile", deleted_after_copy)
+    b.attach(second, root, "proof.txt")
+    (stored,) = (root.parent / "attachments").iterdir()
+    assert stored.read_text() == "proof"
+
+
+def test_older_history_is_kept(project):
+    p, root = project
+    with p.c.transaction() as db:
+        db.execute(
+            "CREATE TABLE history(id INTEGER PRIMARY KEY,task INTEGER,at REAL,author TEXT,body TEXT)"
+        )
+        db.execute("CREATE INDEX task_history ON history(task,id)")
+        db.execute("INSERT INTO history VALUES(7,1,5.5,'operator','Created')")
+        db.execute(
+            "CREATE TABLE permissions(id INTEGER PRIMARY KEY,run TEXT,task INTEGER,request TEXT,decision TEXT,reason TEXT)"
+        )
+        db.execute("INSERT INTO permissions VALUES(3,'r',1,'{}',NULL,NULL)")
+    Board(p.c)
+    b = Board(p.c)
+    with p.c.transaction() as db:
+        assert [tuple(r) for r in db.execute("SELECT * FROM history")] == [
+            (7, 1, 5.5, "operator", "Created")
+        ]
+        assert db.execute("SELECT id FROM permissions").fetchone()[0] == 3
+        db.execute("DELETE FROM history")
+        b.log(db, 1, "operator", "next")
+        assert db.execute("SELECT id FROM history").fetchone()[0] == 8
+        names = {r[0] for r in db.execute("SELECT name FROM sqlite_master")}
+    assert "task_history" in names and not any(n.startswith("old_") for n in names)

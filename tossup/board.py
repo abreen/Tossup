@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 
 from .core import Refused
-from .projects import COMMON, Projects, git
+from .projects import COMMON, Projects, clean, git, trees
 
 EVIDENCE = {
     ".jpg",
@@ -43,9 +43,8 @@ CREATE TABLE IF NOT EXISTS tasks(
  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, title TEXT, brief TEXT, model TEXT,
  stage TEXT DEFAULT 'Backlog', place REAL DEFAULT 0, tree TEXT DEFAULT '', branch TEXT DEFAULT '',
  run TEXT DEFAULT '', conversation TEXT DEFAULT '', tip TEXT DEFAULT '', report TEXT DEFAULT '');
-CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,task INTEGER,at REAL,author TEXT,body TEXT);
-CREATE INDEX IF NOT EXISTS task_history ON history(task,id);
-CREATE TABLE IF NOT EXISTS permissions(id INTEGER PRIMARY KEY,run TEXT,task INTEGER,request TEXT,decision TEXT,reason TEXT);
+CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT,task INTEGER,at REAL,author TEXT,body TEXT);
+CREATE TABLE IF NOT EXISTS permissions(id INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT,task INTEGER,request TEXT,decision TEXT,reason TEXT);
 CREATE TABLE IF NOT EXISTS sections(id INTEGER PRIMARY KEY AUTOINCREMENT,project TEXT,name TEXT);
 CREATE TABLE IF NOT EXISTS usage_windows(
  provider TEXT, name TEXT, percent REAL, reset REAL, refused INTEGER, PRIMARY KEY(provider,name));
@@ -54,6 +53,19 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 r["name"] == "section" for r in db.execute("PRAGMA table_info(tasks)")
             ):
                 db.execute("ALTER TABLE tasks ADD COLUMN section INTEGER")
+            # Deleted entries must not pass their numbers on. A board may still show the old ones.
+            for name in ("history", "permissions"):
+                made = db.execute(
+                    "SELECT sql FROM sqlite_master WHERE name=?", (name,)
+                ).fetchone()[0]
+                if "AUTOINCREMENT" not in made:
+                    db.execute(f"ALTER TABLE {name} RENAME TO old_{name}")
+                    db.execute(
+                        made.replace("PRIMARY KEY", "PRIMARY KEY AUTOINCREMENT", 1)
+                    )
+                    db.execute(f"INSERT INTO {name} SELECT * FROM old_{name}")
+                    db.execute(f"DROP TABLE old_{name}")
+            db.execute("CREATE INDEX IF NOT EXISTS task_history ON history(task,id)")
             # Preserve outstanding limits from the original single-window schema.
             if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage'"
@@ -177,6 +189,8 @@ CREATE TABLE IF NOT EXISTS usage_windows(
         return r
 
     def change(self, task, action, text="", **fields):
+        if action == "Delete":
+            return self.delete(task, **fields)
         with self.c.transaction() as db:
             r = self.get(db, task)
             stage = r["stage"]
@@ -191,13 +205,8 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 (r["tree"],),
             ).fetchone():
                 raise Refused("This task is being discarded")
-            if action in ("Ready", "Backlog", "Edit", "Delete", "Top", "Place"):
+            if action in ("Ready", "Backlog", "Edit", "Top", "Place"):
                 self.get(db, task, ["Ready", "Backlog"])
-                if action == "Delete":
-                    if r["tree"]:
-                        raise Refused("Use Discard for a task with a worktree")
-                    db.execute("DELETE FROM tasks WHERE id=?", (task,))
-                    return
                 if (
                     action == "Edit"
                     or action in ("Ready", "Backlog")
@@ -327,6 +336,9 @@ CREATE TABLE IF NOT EXISTS usage_windows(
         if not r["tree"]:
             branch = f"task-{r['id']}-{r['run'][:6]}"
             tree = root.parent / (root.name + "-" + branch)
+            # Recorded first, so an interrupted start can be matched to its worktree.
+            with self.c.transaction() as db:
+                db.execute("UPDATE tasks SET branch=? WHERE run=?", (branch, r["run"]))
             prior = r.get("recycle")
             if prior and self.recycle(r, prior, branch):
                 tree = Path(prior["tree"])
@@ -334,16 +346,49 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 git(root, "worktree", "add", "-b", branch, str(tree), r["base"])
                 with self.c.transaction() as db:
                     db.execute(
-                        "UPDATE tasks SET tree=?,branch=? WHERE run=?",
-                        (str(tree), branch, r["run"]),
+                        "UPDATE tasks SET tree=? WHERE run=?", (str(tree), r["run"])
                     )
             r.update(tree=str(tree), branch=branch)
+        self.assigned(r)
+        return Path(r["tree"])
+
+    def assigned(self, r):
+        """The project of a task's worktree, which must still be on the task's branch."""
+        project = self.projects.find(Path(r["tree"]))
         if (
             git(r["tree"], "branch", "--show-current") != r["branch"]
-            or self.projects.find(Path(r["tree"]))["name"] != r["project"]
+            or project["name"] != r["project"]
         ):
-            raise Refused("Worker checkout changed")
-        return Path(r["tree"])
+            raise Refused(
+                f"The worktree is not on this task's branch. Switch it back to {r['branch']}"
+            )
+        return project
+
+    def adopt(self, run):
+        """Record a worktree that Git finished creating or reusing before an interruption."""
+        with self.c.transaction() as db:
+            r = db.execute(
+                "SELECT t.id,t.branch,p.root FROM tasks t JOIN projects p ON p.name=t.project WHERE run=? AND run!='' AND tree='' AND t.branch!=''",
+                (run,),
+            ).fetchone()
+        if r and (tree := self.held(r["root"], r["branch"])):
+            with self.c.transaction() as db:
+                db.execute("UPDATE tasks SET tree='' WHERE tree=?", (tree,))
+                db.execute("UPDATE tasks SET tree=? WHERE id=?", (tree, r["id"]))
+
+    @staticmethod
+    def held(root, branch):
+        """The worktree that has a branch checked out, "" for none, None without the branch."""
+        found = git(
+            root,
+            "for-each-ref",
+            "--format=%(refname) %(worktreepath)",
+            "refs/heads/" + branch,
+        )
+        if not found:
+            return None
+        place = found.partition(" ")[2]
+        return place and str(Path(place).resolve())
 
     def fence(self, db, tree, task):
         """Keep everyone out of a worktree while Git replaces or removes it."""
@@ -408,7 +453,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 and self.projects.find(tree)["name"] == project
                 and git(tree, "branch", "--show-current") == prior["branch"]
                 and git(tree, "rev-parse", "HEAD") == prior["tip"]
-                and not git(tree, "status", "--porcelain")
+                and clean(tree)
                 and tree not in map(Path, self.projects.assets(tree, "list").values())
             )
         except (OSError, Refused):
@@ -421,22 +466,73 @@ CREATE TABLE IF NOT EXISTS usage_windows(
         source = (root / file).resolve(strict=True)
         if not source.is_relative_to(root) or source.suffix.lower() not in EVIDENCE:
             raise Refused("Use project images, recordings or text")
-        with source.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        folder = Path(self.c.database).parent / "attachments"
+        folder = self.attachments
         folder.mkdir(exist_ok=True)
-        dest = folder / (digest + source.suffix.lower())
-        if not dest.exists():
-            temp = folder / uuid.uuid4().hex
+        temp = folder / uuid.uuid4().hex
+        try:
             shutil.copyfile(source, temp)
-            temp.replace(dest)
-        with self.c.transaction() as db:
-            self.log(
-                db,
-                task,
-                "attachment",
-                json.dumps(dict(file=dest.name, name=source.name, marks=list(marks))),
+            with temp.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            dest = folder / (digest + source.suffix.lower())
+            with self.c.transaction() as db:
+                # Under the lock that sweep takes, so it cannot remove the file in between.
+                if not dest.exists():
+                    temp.replace(dest)
+                self.log(
+                    db,
+                    task,
+                    "attachment",
+                    json.dumps(
+                        dict(file=dest.name, name=source.name, marks=list(marks))
+                    ),
+                )
+        finally:
+            temp.unlink(missing_ok=True)
+
+    @property
+    def attachments(self):
+        return Path(self.c.database).parent / "attachments"
+
+    def erase(self, db, task):
+        """Delete a task and its history. Returns its attachments, for sweep."""
+        files = [
+            json.loads(r[0])["file"]
+            for r in db.execute(
+                "SELECT body FROM history WHERE task=? AND author='attachment'", (task,)
             )
+        ]
+        db.execute("DELETE FROM history WHERE task=?", (task,))
+        db.execute("DELETE FROM permissions WHERE task=?", (task,))
+        db.execute("DELETE FROM tasks WHERE id=?", (task,))
+        return files
+
+    def sweep(self, files):
+        """Delete the attachments that no remaining history refers to."""
+        with self.c.transaction() as db:
+            for name in set(files):
+                if (
+                    Path(name).name != name
+                    or db.execute(
+                        "SELECT 1 FROM history WHERE author='attachment' AND instr(body,?)",
+                        (name,),
+                    ).fetchone()
+                ):
+                    continue
+                try:
+                    (self.attachments / name).unlink(missing_ok=True)
+                except OSError:
+                    pass  # Open in an app. It stays, unused.
+
+    def delete(self, task, expected_stage=None):
+        with self.c.transaction() as db:
+            r = self.get(db, task)
+            if expected_stage is not None and expected_stage != r["stage"]:
+                raise Refused("The task has changed. Reopen it to continue.")
+            self.get(db, task, ["Ready", "Backlog"])
+            if r["tree"]:
+                raise Refused("Use Discard for a task with a worktree")
+            files = self.erase(db, task)
+        self.sweep(files)
 
     def report(self, run, kind, text):
         with self.c.transaction() as db:
@@ -456,9 +552,14 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 (run,),
             ).fetchone()
         tip = problem = ""
+        try:
+            self.adopt(run)
+        except Exception as e:
+            error = f"{error} {e}".strip()
         if r:
             try:
-                if git(r["tree"], "status", "--porcelain"):
+                self.assigned(r)
+                if not clean(r["tree"]):
                     raise Refused("Commit outstanding edits")
                 tip = git(r["tree"], "rev-parse", "HEAD")
             except Exception as e:
@@ -565,39 +666,64 @@ CREATE TABLE IF NOT EXISTS usage_windows(
 
     def discard(self, task, confirmed=None, expected_stage=None):
         """Remove a task and its worktree. The branch and its commits stay.
-        Ignored files are listed first and deleted only when that same list is confirmed."""
+        Ignored files are listed first and deleted only when that same list is confirmed.
+        An interrupted Discard can be repeated."""
         with self.c.transaction() as db:
             t = self.get(db, task, ["Stuck", "Review", "Backlog", "Done"])
             if expected_stage is not None and expected_stage != t["stage"]:
                 raise Refused("The task has changed. Reopen it to continue.")
             if t["run"]:
                 raise Refused("Task still active")
-            if not t["tree"]:
-                db.execute("DELETE FROM tasks WHERE id=?", (task,))
-                return
-            tree = Path(t["tree"])
-            p = db.execute(
-                "SELECT root FROM projects WHERE name=?", (t["project"],)
-            ).fetchone()
-            ticket = self.fence(db, tree, task)
+            if t["tree"]:
+                tree = Path(t["tree"])
+                p = db.execute(
+                    "SELECT root FROM projects WHERE name=?", (t["project"],)
+                ).fetchone()
+                ticket = self.fence(db, tree, task)
+            else:
+                files = self.erase(db, task)
+        if not t["tree"]:
+            self.sweep(files)
+            return
         try:
-            if (
-                not p
-                or not t["branch"].startswith(f"task-{task}-")
-                or git(tree, "branch", "--show-current") != t["branch"]
-                or git(tree, *COMMON) != git(p[0], *COMMON)
-            ):
+            if not p or not t["branch"].startswith(f"task-{task}-"):
+                raise Refused("Task branch or repository changed")
+            gone = not tree.exists()
+            registered = tree in trees(p[0])
+            if not gone and not (registered and (tree / ".git").exists()):
+                raise Refused(
+                    f"{tree} is no longer a worktree. If a Discard was interrupted, check and delete what is left of that folder, then discard again"
+                )
+            place = self.held(p[0], t["branch"])
+            if place is None:
+                raise Refused(
+                    f"The branch {t['branch']} no longer exists. Restore it before discarding this task"
+                )
+            if bool(place) != registered or (registered and Path(place) != tree):
+                raise Refused(
+                    "Git has another branch in this worktree, or has moved it. Check git worktree list"
+                )
+            if not gone and git(tree, *COMMON) != git(p[0], *COMMON):
                 raise Refused("Task branch or repository changed")
             for app in self.c.apps.values():
                 if hasattr(app, "conflicts") and app.conflicts(tree):
                     raise Refused("Close the application first")
-            if git(tree, "status", "--porcelain", "--untracked-files=all"):
-                raise Refused("The worktree has uncommitted edits.")
-            listed = git(tree, "status", "--porcelain", "--ignored", "-z").split("\0")
-            ignored = sorted(n.removeprefix("!! ") for n in listed if n)
-            if ignored and confirmed != ignored:
-                return ignored
-            git(p[0], "worktree", "remove", str(tree))
+            if not gone:
+                if not clean(tree):
+                    raise Refused("The worktree has uncommitted edits.")
+                listed = git(
+                    tree,
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=normal",
+                    "--ignored",
+                    "-z",
+                ).split("\0")
+                ignored = sorted(n.removeprefix("!! ") for n in listed if n)
+                if ignored and confirmed != ignored:
+                    return ignored
+            if registered:
+                git(p[0], "worktree", "remove", str(tree))
             with self.c.transaction() as db:
                 # The files are gone with their worktree. Only its commits remain.
                 for row in db.execute(
@@ -608,7 +734,8 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                             "DELETE FROM assets WHERE project=? AND file=?",
                             (t["project"], row["file"]),
                         )
-                db.execute("DELETE FROM tasks WHERE id=?", (task,))
+                files = self.erase(db, task)
+            self.sweep(files)
         finally:
             with self.c.transaction() as db:
                 db.execute("DELETE FROM requests WHERE ticket=?", (ticket,))
@@ -662,23 +789,33 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             self.log(db, task, "factory", "Merging")
         try:
             tree = Path(r["tree"])
-            project = self.projects.find(tree)
+            project = self.assigned(r)
             root = Path(project["root"])
             if (
                 git(root, "branch", "--show-current") != project["branch"]
                 or git(tree, "rev-parse", "HEAD") != r["tip"]
             ):
                 raise Refused("Branch changed since review")
-            # Git itself refuses to overwrite an untracked file in the main checkout.
-            if git(root, "status", "--porcelain", "--untracked-files=no") or git(
-                tree, "status", "--porcelain"
-            ):
+            # Git itself refuses to overwrite untracked or hidden edits in the main checkout.
+            if git(
+                root,
+                "-c",
+                "core.fsmonitor=false",
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+            ) or not clean(tree):
                 raise Refused("Commit or undo the open edits in both worktrees")
             for app in self.c.apps.values():
                 if hasattr(app, "conflicts") and app.conflicts(root, tree):
                     raise Refused("Close applications before merge")
             self.projects.assets(tree, "merge")
             git(root, "merge", "--ff-only", "--no-overwrite-ignore", r["tip"])
+            # Git also succeeds when the work was integrated before. That counts as merged.
+            if git(
+                root, "rev-list", "-1", r["tip"], "^refs/heads/" + project["branch"]
+            ):
+                raise Refused("The integration branch does not contain this work")
         except Exception as exc:
             with self.c.transaction() as db:
                 if not db.execute(

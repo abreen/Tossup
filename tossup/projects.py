@@ -53,6 +53,42 @@ def trees(root):
     ]
 
 
+def clean(tree):
+    """Whether a worktree has no open edits, whatever the user's Git settings leave out."""
+    if git(
+        tree,
+        "-c",
+        "core.fsmonitor=false",
+        "status",
+        "--porcelain",
+        "--ignore-submodules=none",
+        "--untracked-files=all",
+    ):
+        return False
+    if hidden := hidden_edits(tree):
+        raise Refused(
+            f"Git is set to ignore changes to {', '.join(hidden)}. Clear their assume-unchanged or skip-worktree flag with git update-index, then commit or undo the edits"
+        )
+    return True
+
+
+def hidden_edits(tree):
+    """Files that status skips because of an index flag, and that differ from the index.
+    Sparse checkouts flag the files they leave out. Those are absent, not edited."""
+    flagged, current = {}, {}
+    for line in git(tree, "ls-files", "-v", "--stage", "-z").split("\0"):
+        if line and (line[0] == "S" or line[0].islower()):
+            info, name = line.split("\t", 1)
+            if os.path.lexists(Path(tree) / name):
+                flagged[name] = info.split()[2]
+    names = [n for n in flagged if (Path(tree) / n).is_file()]
+    for start in range(0, len(names), 50):  # Windows limits a command's length.
+        batch = names[start : start + 50]
+        hashes = git(tree, "hash-object", "--", *batch).split("\n")
+        current.update(zip(batch, hashes))
+    return [n for n, blob in flagged.items() if current.get(n) != blob]
+
+
 class Projects:
     def __init__(self, c):
         self.c = c
