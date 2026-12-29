@@ -14,7 +14,8 @@ a tab returns to the board.
 | Review | The report, [merge](merging.md), send back, [discard](worktrees.md#discard) |
 | Done | The report, discard |
 
-A [permission request](permissions.md) is shown first, with Allow and Deny. A new task can go to the Backlog or straight to the queue.
+A [permission request](permissions.md) is shown first, with Allow and Deny. A new task can go to the Backlog or straight to the queue. In an archived
+[project](projects.md), tasks can be edited but not added to the queue.
 
 [Attachments](attachments.md) and recordings are shown with the description.
 
@@ -24,7 +25,18 @@ Unsaved words stay through leaving the page, reloading or restarting Tossup,
 for as long as the browser tab is open. If a worker takes a task while it is
 being edited, the edits stay on screen and saving explains the refusal.
 
+What is typed while a task is being saved stays in its editor, unsaved. New
+tasks, replies, instructions and reasons are sent once, so their fields take no
+typing until Tossup answers.
+
+If a title or description is saved elsewhere while it is being edited here, the
+page shows that version above the draft. The next save is refused and says so.
+Saving again replaces the version shown.
+
 ## Confirmation
+
+A confirmation is for the work on screen. If the stage, the worker, the reviewed
+commit or the request changes, it closes and focus returns to the task.
 
 Delete, Discard and Stop turn into their own confirmation, such as "Delete task
 31?". Pressing again confirms. Escape or moving away cancels. Merge and Send back

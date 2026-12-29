@@ -12,6 +12,9 @@ Allowing applies to that one request. When Codex asks for wider access instead,
 the request says how long it lasts. Denying needs a reason, which the agent
 sees. A request that nobody answers is denied after 50 minutes.
 
+If the request on screen is replaced by another, nothing pressed or focused for
+the first one answers the second.
+
 ## Asking again
 
 An agent can ask once more about its latest denial, with an explanation. The

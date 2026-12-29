@@ -1313,6 +1313,142 @@ def ask(tossup, task, request, run="run"):
     return tossup.sql("SELECT max(id) FROM permissions")[0][0]
 
 
+def bash(command):
+    return {"tool": "Bash", "input": {"command": command}}
+
+
+def decisions(tossup):
+    return [row[0] for row in tossup.sql("SELECT decision FROM permissions ORDER BY id")]
+
+
+def delay(page, op, seconds):
+    """Hold one kind of request, as a busy Tossup would. `held` counts them."""
+    page.evaluate("""([op, wait]) => {
+        const send = fetch;
+        window.held = 0;
+        window.fetch = async (url, options) => {
+            if (options.body && JSON.parse(options.body).op === op) {
+                held++;
+                await new Promise(done => setTimeout(done, wait));
+            }
+            return send(url, options);
+        };
+    }""", [op, seconds * 1000])
+
+
+def test_a_focused_allow_never_moves_to_another_request(tossup):
+    task, = tossup.add("Working", "One")
+    tossup.sql("UPDATE tasks SET run='run' WHERE id=?", task)
+    first = ask(tossup, task, bash("one"))
+    page = tossup.open()
+    page.locator("#waiting .card").click()
+    page.get_by_role("button", name="Allow").focus()
+    # News about the same request leaves it focused.
+    tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'worker','Note Fresh')", task, time.time())
+    page.locator("#log blockquote", has_text="Fresh").wait_for()
+    assert page.evaluate("document.activeElement.textContent") == "Allow"
+    tossup.sql("UPDATE permissions SET decision='deny' WHERE id=?", first)
+    ask(tossup, task, bash("two"))
+    page.locator(".code", has_text="two").wait_for()
+    assert tossup.focused() == "details"
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    assert decisions(tossup) == ["deny", None]
+
+
+def test_answering_moves_focus_to_the_next_request(tossup):
+    task, = tossup.add("Working", "One")
+    for command in ("one", "two"):
+        ask(tossup, task, bash(command))
+    page = tossup.open()
+    page.locator("#waiting .card").click()
+    page.get_by_role("button", name="Allow").focus()
+    page.keyboard.press("Enter")
+    page.locator(".code", has_text="two").wait_for()
+    assert tossup.focused() == "details"
+    assert decisions(tossup) == ["allow", None]
+
+
+def test_a_double_click_answers_one_request(tossup):
+    task, = tossup.add("Working", "One")
+    for command in ("one", "two"):
+        ask(tossup, task, bash(command))
+    page = tossup.open()
+    page.locator("#waiting .card").click()
+    box = page.get_by_role("button", name="Allow").bounding_box()
+    page.mouse.move(box["x"] + 20, box["y"] + 15)
+    page.mouse.down()
+    page.mouse.up()
+    page.locator(".code", has_text="two").wait_for()
+    page.mouse.down(click_count=2)
+    page.mouse.up(click_count=2)
+    page.wait_for_timeout(300)
+    assert decisions(tossup) == ["allow", None]
+    # A deliberate press still counts.
+    page.get_by_role("button", name="Allow").click()
+    page.locator("#task").wait_for(state="hidden")
+    assert decisions(tossup) == ["allow", "allow"]
+
+
+def test_a_press_held_while_the_request_changes_answers_what_was_shown(tossup):
+    task, = tossup.add("Working", "One")
+    first = ask(tossup, task, bash("one"))
+    page = tossup.open()
+    page.locator("#waiting .card").click()
+    allow = page.get_by_role("button", name="Allow")
+    allow.wait_for()
+    delay(page, "History", 1)
+    tossup.sql("UPDATE permissions SET decision='deny' WHERE id=?", first)
+    ask(tossup, task, bash("two"))
+    # The refresh has seen the new request and waits for its history.
+    box = allow.bounding_box()
+    page.mouse.move(box["x"] + 20, box["y"] + 15)
+    page.wait_for_function("held")
+    page.mouse.down()
+    page.wait_for_timeout(1500)
+    assert page.locator(".code").inner_text() == "one"
+    page.mouse.up()
+    page.locator(".code", has_text="two").wait_for()
+    assert decisions(tossup) == ["deny", None]
+
+
+@pytest.mark.parametrize("change", ["tip='second'", "started"])
+def test_a_merge_question_closes_when_the_work_changes(tossup, change):
+    task, = tossup.add("Review", "One")
+    tossup.sql("UPDATE tasks SET tip='first' WHERE id=?", task)
+    page = tossup.open()
+    page.locator("#waiting .card").click()
+    page.get_by_role("button", name="Merge…").click()
+    page.locator("#yes").focus()
+    if change == "started":
+        # It was sent back and submitted again between two looks.
+        tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'factory','Started')", task, time.time())
+    else:
+        tossup.sql(f"UPDATE tasks SET {change} WHERE id=?", task)
+    page.locator(".decision").wait_for(state="hidden")
+    assert tossup.focused() == "details" and page.get_by_role("button", name="Merge…").is_visible()
+
+
+def test_stop_names_the_worker_it_was_pressed_for(tossup):
+    task, = tossup.add("Working", "One")
+    tossup.sql("UPDATE tasks SET run='first' WHERE id=?", task)
+    page = tossup.open()
+    page.locator("#toggle").click()
+    page.locator("#running .card").click()
+    stop = page.locator(".bar .danger")
+    stop.click()
+    assert stop.inner_text() == "Stop agent?"
+    tossup.sql("UPDATE tasks SET run='second' WHERE id=?", task)
+    page.wait_for_function("document.activeElement.id === 'details'")
+    assert stop.inner_text() == "Stop…"
+    page.wait_for_timeout(600)
+    stop.click()
+    page.wait_for_timeout(600)
+    with page.expect_request(lambda request: '"op":"Stop"' in (request.post_data or "")) as sent:
+        stop.click()
+    assert json.loads(sent.value.post_data) == {"op": "Stop", "task": task, "run": "second"}
+
+
 def test_a_codex_change_is_shown_in_full(tossup):
     task, = tossup.add("Working", "One")
     ids = {"threadId": "thread", "turnId": "turn", "itemId": "item", "startedAtMs": 1789000000000}
@@ -1334,3 +1470,161 @@ def test_a_codex_change_is_shown_in_full(tossup):
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
     assert page.locator("#log blockquote").evaluate("quote => quote.textContent") == (
         "Needs **write** access\nFile Change\nChanged file: C:\\Work\\_a_.py\nChanges:\n" + diff + "\nNew file: C:\\Work\\new.txt\nContents:\nhello\n")
+
+
+def test_what_is_typed_during_a_slow_save_is_kept(tossup):
+    task, = tossup.add("Backlog", "One")
+    page = tossup.open()
+    page.locator("#cards .card").click()
+    page.locator("#description").fill("First")
+    delay(page, "Edit", .8)
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.locator("#description").click()
+    page.keyboard.press("End")
+    page.keyboard.type(" and second")
+    page.wait_for_function("document.querySelector('#log')?.textContent.includes('You edited the task')")
+    assert tossup.sql("SELECT brief FROM tasks WHERE id=?", task) == [("First",)]
+    # The editor stays, with the later words still to be saved, and still typing where it was.
+    page.keyboard.type("!")
+    assert page.locator("#description").input_value() == "First and second!"
+    page.reload()
+    page.locator("#description").wait_for()
+    assert page.locator("#description").input_value() == "First and second!" and page.locator(".body .quote").count() == 0
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.locator("#task").wait_for(state="hidden")
+    assert tossup.sql("SELECT brief FROM tasks WHERE id=?", task) == [("First and second!",)]
+    assert page.evaluate("Object.keys(sessionStorage)") == []
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_new_task_waits_while_it_is_added(tossup, refused):
+    page = tossup.open()
+    page.get_by_role("button", name="New task").click()
+    page.locator("#title").fill("One")
+    page.locator("#description").fill("- First")
+    if refused:
+        tossup.sql("UPDATE projects SET archived=1")
+    delay(page, "Add", .8)
+    page.locator("#description").focus()
+    page.get_by_role("button", name="Add to Backlog").dispatch_event("click")
+    page.keyboard.type("lost")
+    page.keyboard.press("Enter")
+    assert page.locator("#description").input_value() == "- First"
+    if refused:
+        page.locator(".next-step .error").wait_for()
+        page.keyboard.type("!")
+        assert page.locator("#description").input_value() == "- First!"
+        return
+    page.locator("#task").wait_for(state="hidden")
+    assert tossup.sql("SELECT title,brief FROM tasks") == [("One", "- First")]
+    page.get_by_role("button", name="New task").click()
+    assert page.locator("#title").input_value() == "" and page.locator("#description").input_value() == ""
+
+
+@pytest.mark.parametrize("noticed", [True, False])
+def test_an_edit_made_elsewhere_is_not_replaced_unseen(tossup, noticed):
+    task, = tossup.add("Backlog", "One")
+    # Tossup keeps line endings that a text box would change.
+    tossup.sql("UPDATE tasks SET brief='Old\r\nwords' WHERE id=?", task)
+    page = tossup.open()
+    page.locator("#cards .card").click()
+    page.locator("#title").fill("Mine")
+    page.locator("#description").fill("My words")
+    theirs = page.locator(".body .quote", has_text="Description saved elsewhere")
+    if not noticed:  # Saved elsewhere just before this board looks again.
+        page.route("**/api*", lambda route: route.abort() if route.request.method == "GET" else route.continue_())
+        page.get_by_role("button", name="Offline").wait_for()
+    tossup.sql("UPDATE tasks SET brief='Their **words**\r\nhere' WHERE id=?", task)
+    if noticed:
+        theirs.wait_for()
+    page.get_by_role("button", name="Save", exact=True).click()
+    error = page.locator(".bar .error", has_text="This task was edited elsewhere. Your draft is kept.")
+    error.wait_for()
+    assert tossup.sql("SELECT title,brief FROM tasks") == [("One", "Their **words**\r\nhere")]
+    page.unroute("**/api*")
+    # Their version is shown with the draft. Saving again replaces it knowingly.
+    theirs.wait_for()
+    page.wait_for_timeout(300)
+    assert error.is_visible() or not noticed
+    assert theirs.locator("strong").inner_text() == "words" and page.locator(".body .quote").count() == 1
+    assert page.locator("#title").input_value() == "Mine" and page.locator("#description").input_value() == "My words"
+    save = page.get_by_role("button", name="Save", exact=True)
+    save.click()
+    if not noticed:  # That refusal came without their words, so it takes one more.
+        error.wait_for()
+        page.wait_for_timeout(300)
+        save.click()
+    page.locator("#task").wait_for(state="hidden")
+    assert tossup.sql("SELECT title,brief FROM tasks") == [("Mine", "My words")]
+
+
+def test_a_refused_save_still_says_why_after_the_page_catches_up(tossup):
+    task, = tossup.add("Backlog", "One")
+    page = tossup.open()
+    page.locator("#cards .card").click()
+    page.locator("#title").fill("Mine")
+
+    def meanwhile(route):
+        if route.request.method == "POST" and '"op":"Edit"' in route.request.post_data:
+            tossup.sql("UPDATE tasks SET brief='Theirs' WHERE id=?", task)
+        route.continue_()
+
+    page.route("**/api*", meanwhile)
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.wait_for_function("document.querySelector('#description').value === 'Theirs'")
+    page.wait_for_timeout(300)
+    assert page.locator(".bar .error").inner_text() == "This task was edited elsewhere. Your draft is kept."
+    # Their description is on screen, so saving again keeps it with this title.
+    page.unroute("**/api*")
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.locator("#task").wait_for(state="hidden")
+    assert tossup.sql("SELECT title,brief FROM tasks") == [("Mine", "Theirs")]
+
+
+def test_an_archived_project_takes_nothing_into_its_queue(tossup):
+    tossup.add("Backlog", "One")
+    page = tossup.open()
+    page.locator("#cards .card").click()
+    add = page.get_by_role("button", name="Add to queue")
+    assert add.is_enabled()
+    tossup.sql("UPDATE projects SET archived=1")
+    page.get_by_text("Restore this project").wait_for()
+    assert add.is_disabled()
+    page.locator("#description").fill("Changed")
+    assert page.get_by_role("button", name="Save and add to queue").is_disabled()
+    assert page.get_by_role("button", name="Save", exact=True).is_enabled()
+    tossup.sql("UPDATE projects SET archived=0")
+    page.get_by_text("Restore this project").wait_for(state="hidden")
+    assert page.get_by_role("button", name="Save and add to queue").is_enabled()
+
+
+@pytest.mark.parametrize("width", [390, 1000, 1001])
+def test_tab_goes_past_the_page_behind_the_queue(tossup, width):
+    tossup.add("Backlog", "One", "Two")
+    tossup.add("Ready", "Next", "Last")
+    page = tossup.open(width=width)
+    page.locator("#toggle").click()
+    page.wait_for_timeout(400)
+    where = lambda: page.evaluate("document.activeElement.closest('header, main, #queue')?.id || document.activeElement.closest('header, main')?.localName")
+    page.keyboard.press("Tab")
+    assert where() == ("queue" if width <= 1000 else "main")
+    if width > 1000:
+        return
+    page.keyboard.press("Shift+Tab")
+    assert tossup.focused() == "toggle"
+    for _ in range(2):
+        page.keyboard.press("Tab")
+    assert where() == "queue"
+    # What shows of the page still takes the pointer, and all of it does once the queue is closed.
+    page.locator("#cards .card").first.click(position={"x": 5, "y": 40})
+    page.locator("#title").wait_for()
+    page.keyboard.press("Tab")
+    assert where() == "main"
+
+
+def test_an_old_shortcut_finds_its_project(tossup):
+    tossup.sql("INSERT INTO projects(name,root,archived) VALUES('Attic','gone',1)")
+    tossup.add("Backlog", "One")
+    tossup.page.goto(tossup.url.replace("?project=Pier", ""))
+    tossup.page.locator("#cards .card").wait_for()
+    assert "project=Pier" in tossup.page.url

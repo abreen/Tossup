@@ -34,7 +34,10 @@ const drafts = {
   get: (field: string) => sessionStorage.getItem(draftKey(field)),
   has: (field: string) => drafts.get(field) !== null,
   set: (field: string, text: string) => sessionStorage.setItem(draftKey(field), text),
-  delete: (field: string) => sessionStorage.removeItem(draftKey(field)),
+  delete: (field: string) => {
+    sessionStorage.removeItem(draftKey(field));
+    sessionStorage.removeItem(draftKey(field + ":from"));
+  },
 };
 const backlogLists = () => tab === "Backlog" && !viewing ? [...cards.querySelectorAll<HTMLElement>(".grid")] : [];
 const drag = new CardDrag(() => [next, ...backlogLists()], lifted, carried, dropped);
@@ -81,7 +84,21 @@ let pressed = false;
 window.addEventListener("pointerdown", event => {
   pressed = event.button === 0 && !!(event.target as Element).closest?.("button");
 }, true);
-for (const type of ["pointerup", "pointercancel", "blur"]) window.addEventListener(type, () => { pressed = false; }, true);
+for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, () => { pressed = false; }, true);
+window.addEventListener("blur", () => { pressed = false; });  // Not captured, because a press also blurs what had focus.
+// A refresh can put another button under a pointer at rest. A click counts only if it began on this one.
+let held: Element | null = null, clicked: Element | null = null;
+const buttonAt = (event: Event) => (event.target as Element).closest?.("button") ?? null;
+window.addEventListener("pointerdown", event => { held = buttonAt(event); }, true);
+window.addEventListener("click", event => {
+  const node = buttonAt(event);
+  const moved = event.detail > 0 && held && !held.isConnected || event.detail > 1 && node !== clicked;
+  held = null;
+  if (event.detail < 2) clicked = node;
+  if (!moved) return;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
 const renaming = () => {
   const name = document.activeElement;
   return name instanceof HTMLInputElement && !!name.closest("#cards .divider") && name.value !== name.defaultValue;
@@ -137,12 +154,16 @@ async function listen() {
   }
 }
 
-/** Send one change. A refusal is reported to `failed`, which shows it where the change was made. */
+/** Send one change. A refusal is reported to `failed`, which shows it where the change was made.
+ *  Editing a task sends what was `expected` there, and takes more typing meanwhile. Other words are sent
+ *  once, so the page waits with them. */
 async function change(op: string, args: object, done: (result: any) => void, failed: (text: string) => void) {
   if (saving) return;
   failed("");
   saving = true;
   document.body.classList.add("saving");
+  const focused = document.activeElement as HTMLElement | null;
+  panel.inert = !("expected" in args);
   let result: any, problem = "";
   try {
     result = await api(op, args);
@@ -151,6 +172,10 @@ async function change(op: string, args: object, done: (result: any) => void, fai
   }
   saving = false;
   document.body.classList.remove("saving");
+  if (panel.inert) {
+    panel.inert = false;
+    if (panel.contains(focused)) focused!.focus({ preventScroll: true });
+  }
   if (expired) return;
   if (problem) failed(problem);
   else done(result);
@@ -442,6 +467,14 @@ function slideQueue(open: boolean) {
 
 const queueOpen = () => document.body.classList.contains("queueing");
 
+// Tab goes past the page while the queue covers it. The pointer still reaches what shows of it.
+window.addEventListener("keydown", event => {
+  if (event.key !== "Tab" || !queueOpen() || !queueCovers.matches) return;
+  const main = document.querySelector("main")!;
+  main.inert = true;
+  setTimeout(() => { main.inert = false; });
+}, true);
+
 toggle.onclick = () => {
   if (!saving) setQueue(!queueOpen());
 };
@@ -545,6 +578,8 @@ document.addEventListener("keydown", event => {
   event.preventDefault();
 });
 
+/** What the page's buttons act on. Once it changes, none of them may stay focused or half confirmed. */
+const subject = ({ permissions, stage, run, started, tip }: Task) => JSON.stringify([permissions[0]?.id, stage, run, started, tip]);
 const editable = (task: Task) => task.stage === "Backlog" || task.stage === "Ready";
 
 async function loadTask(id: number) {
@@ -555,7 +590,7 @@ async function loadTask(id: number) {
   if (viewedSignature && unsaved && editable(viewing) && !(task && editable(task))) return;
   if (!task) return closeTask();
   // Reordering other tasks also moves this one. That changes nothing on its page.
-  const key = JSON.stringify({ ...task, place: 0 });
+  const key = JSON.stringify({ ...task, place: 0, archived: board!.project.archived });
   if (viewedSignature === key) return;
   const seq = ++loadId;
   let entries: Entry[];
@@ -565,11 +600,14 @@ async function loadTask(id: number) {
     if (seq === loadId && !viewedSignature) draw([el("p", (error as Error).message, "error")], actionBar());
     return;
   }
-  if (seq !== loadId || viewedId() !== id) return;
+  if (seq !== loadId || viewedId() !== id || busy()) return;  // The next refresh draws it.
   const before = viewing as Task;
   const first = !viewedSignature;
-  if (task.stage !== before.stage || task.tip !== before.tip ||
-      task.permissions[0]?.id !== before.permissions[0]?.id) decision = null;
+  if (subject(task) !== subject(before)) {
+    decision = null;
+    const active = document.activeElement;
+    if (panel.contains(active) && !active!.matches("#title, #description")) document.getElementById("details")?.focus({ preventScroll: true });
+  }
   viewing = task;
   viewedSignature = key;
   if (editable(task)) drawEditor(task, entries);
@@ -583,7 +621,7 @@ const nameSize = new ResizeObserver(([name]) => {
 
 function draw(content: Node[], actions: HTMLElement, entries: Entry[] = []) {
   const active = document.activeElement as HTMLTextAreaElement | null;
-  const focus = panel.contains(active) && active!.id;
+  const focused = panel.contains(active), focus = focused && active!.id;
   const caret = focus ? [active!.selectionStart, active!.selectionEnd] : [];
   const body = el("div", "", "body");
   body.id = "details";
@@ -604,9 +642,9 @@ function draw(content: Node[], actions: HTMLElement, entries: Entry[] = []) {
   if (name) nameSize.observe(name);
   panel.style.setProperty("--top", (name?.clientHeight ?? 0) + "px");
   [page.scrollTop, body.scrollTop] = scrolled;
-  if (!focus) return;
-  const again = document.getElementById(focus) as HTMLTextAreaElement | null;
-  again?.focus({ preventScroll: true });
+  if (!focused) return;
+  const again = focus ? document.getElementById(focus) as HTMLTextAreaElement | null : null;
+  (again ?? body).focus({ preventScroll: true });
   if (caret[0] != null) again?.setSelectionRange?.(caret[0], caret[1]);
 }
 
@@ -623,8 +661,8 @@ function refuse(text: string, place: Element | null = panel.querySelector(".bar:
 
 function actionBar(...buttons: HTMLElement[]) {
   const bar = el("div", "", "bar");
-  // Named by place, so focus survives a redraw.
-  buttons.forEach((item, i) => item.id = "action-" + i);
+  // Named by what it does, so focus survives a redraw on the same action only.
+  buttons.forEach(item => item.id ||= "action-" + item.textContent);
   const others = buttons.filter(item => !item.classList.contains("danger"));
   bar.append(...buttons.filter(item => item.classList.contains("danger")));
   if (others.length) {
@@ -717,12 +755,17 @@ function textArea(id: string, key: string, stored = "") {
 }
 
 function keepDraft(input: HTMLInputElement | HTMLTextAreaElement, key: string, stored: string) {
+  if (drafts.get(key) === stored) drafts.delete(key);
   input.value = drafts.get(key) ?? stored;
   input.addEventListener("input", () => {
-    if (input.value === stored) drafts.delete(key);
-    else drafts.set(key, input.value);
+    if (input.value === stored) return drafts.delete(key);
+    if (!drafts.has(key)) drafts.set(key + ":from", stored);
+    drafts.set(key, input.value);
   });
 }
+
+/** The saved text a draft was written over, exactly as Tossup sent it. It differs from `stored` after an edit elsewhere. */
+const writtenOver = (key: string, stored: string) => drafts.has(key) ? drafts.get(key + ":from") ?? stored : stored;
 
 function field(label: string, input: HTMLElement) {
   const node = el("label", label);
@@ -743,19 +786,41 @@ function drawEditor(task: Task | null, entries: Entry[]) {
 
   function send(op: string) {
     const fields = { title: title.value.trim(), brief: brief.value };
-    let added = false;
-    void change(task ? op : "Add", task ? { task: id, expected_stage: task.stage, ...fields } : { ...fields, project, ...(op === "Ready" && { queue: true }) }, () => {
-      keys.forEach(key => drafts.delete(key));
+    const sent = [title.value, brief.value], saved = [fields.title, fields.brief];
+    let added = false, problem = "", answered = false;
+    const say = (text: string) => refuse(text, op === "Edit" || queued ? undefined : panel.querySelector(".next-step"));
+    void change(task ? op : "Add", task ? { task: id, expected_stage: task.stage, expected: { title: writtenOver(keys[0], task.title), brief: writtenOver(keys[1], task.brief) }, ...fields }
+      : { ...fields, project, ...(op === "Ready" && { queue: true }) }, () => {
+      const later = [title.value, brief.value];
+      keys.forEach((key, i) => {
+        drafts.delete(key);
+        if (later[i] === sent[i]) return;
+        drafts.set(key + ":from", saved[i]);
+        drafts.set(key, later[i]);
+      });
+      if (keys.some(key => drafts.has(key))) return;  // Typed while it was saved, so not saved yet.
       tab = task && tab === "Done" ? "Done" : "Backlog";
       closeTask();
       added = !task && op === "Ready";
       if (added) setQueue(true);
-    }, text => refuse(text, op === "Edit" || queued ? undefined : next)).then(() => {
+    }, text => {
+      answered = connected;
+      say(problem = text);
+    }).then(() => {
+      if (problem && viewedId() === id) {
+        // The refresh may have redrawn the page with what caused the refusal.
+        if (!panel.querySelector(".error")) say(problem);
+        // Told so, and shown what was saved elsewhere, the operator may save over it.
+        if (task && answered) [(viewing as Task).title, (viewing as Task).brief].forEach((stored, i) => {
+          if (drafts.has(keys[i])) drafts.set(keys[i] + ":from", stored);
+        });
+      }
       // It joins the end of the queue, which the refresh has now drawn.
       if (added) [...queue.querySelectorAll("#next .card")].at(-1)?.scrollIntoView({ block: "nearest" });
     });
   }
 
+  const archived = !!board?.project.archived;
   const queued = task?.stage === "Ready", next = el("div", "", "next-step");
   const target = queued ? "Backlog" : "Ready";
   const save = button(task ? "Save" : "Add to Backlog", queued ? "primary" : "", () => send(task ? "Edit" : "Add"));
@@ -763,7 +828,7 @@ function drawEditor(task: Task | null, entries: Entry[]) {
   const check = () => {
     const changed = keys.some(key => drafts.has(key));
     save.disabled = !changed || !title.value.trim();
-    move.disabled = !title.value.trim();
+    move.disabled = !title.value.trim() || !queued && archived;
     if (!queued) move.textContent = task && changed ? "Save and add to queue" : "Add to queue";
     else move.replaceChildren(changed ? el("span", "Save and ") : "", el("b", changed ? "move" : "Move"), el("span", " to Backlog"));
   };
@@ -771,6 +836,8 @@ function drawEditor(task: Task | null, entries: Entry[]) {
   brief.addEventListener("input", check);
   title.onkeydown = event => { if (event.key === "Enter" && !event.isComposing) event.preventDefault(); };
   check();
+
+  move.id = "next-step";
 
   const buttons: HTMLElement[] = [];
   if (task?.tree && !queued) buttons.push(discardButton(task));
@@ -780,11 +847,13 @@ function drawEditor(task: Task | null, entries: Entry[]) {
   if (task) buttons.push(...(queued ? [move, save] : [save]));
 
   const content: Node[] = [field("Title", title), field("Description", box)];
+  if (task && writtenOver(keys[1], task.brief) !== task.brief) content.unshift(quote("Description saved elsewhere", task.brief || "(empty)"));
+  if (task && writtenOver(keys[0], task.title) !== task.title) content.unshift(quote("Title saved elsewhere", new Text(task.title)));
   if (!queued) {
     // The next thing to press after writing the description.
-    move.id = "next-step";
     if (!task) next.append(save);
     next.append(move);
+    if (archived) next.append(el("p", "Restore this project in the tray to add tasks to its queue.", "archived"));
     content.push(next);
   }
   const feedback = task ? report(task) : "";
@@ -884,7 +953,7 @@ function drawTask(task: Task, entries: Entry[]) {
   const resume = (key: string) => (text: string) => act("Resume", { task: id, text, expected_stage: stage }, closeTask, key);
 
   if (task.run) {
-    actions.push(confirmButton("Stop…", "Stop", "agent", () => act("Stop", { task: id })));
+    actions.push(confirmButton("Stop…", "Stop", "agent", () => act("Stop", { task: id, run: task.run })));
   } else if (stage === "Review" || stage === "Stuck" || (stage === "Done" && task.tree)) {
     actions.push(discardButton(task));
   }
