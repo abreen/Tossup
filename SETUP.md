@@ -12,7 +12,7 @@ cd Tossup
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-Open Tossup from the Start menu. It lives in the tray. Keep this folder and its `.venv` in place.
+Open Tossup from the Start menu. It lives in the tray. It runs from this clone, which also holds its integrations, so keep the folder and its `.venv` in place.
 
 Your settings are in `.tossup\settings.json` in your user folder. Quit and reopen Tossup after editing them.
 

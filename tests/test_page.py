@@ -1,6 +1,7 @@
 """The board's page in a real browser, against a throwaway project on its own port."""
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -13,7 +14,10 @@ from tossup.core import Coordinator
 from tossup.desktop import web
 from tossup.workers import Factory
 
-sync = pytest.importorskip("playwright.sync_api")
+if os.environ.get("CI"):  # A release waits for these tests, so there a missing browser is a failure.
+    import playwright.sync_api as sync
+else:
+    sync = pytest.importorskip("playwright.sync_api")
 # Scrollbars are shown, as in the real app, and take 15 pixels. Nothing may move when a task hides the window's.
 
 
@@ -23,6 +27,8 @@ def browser():
         try:
             running = playwright.chromium.launch(ignore_default_args=["--hide-scrollbars"])
         except sync.Error:
+            if os.environ.get("CI"):
+                raise
             pytest.skip("Run: playwright install chromium")
         yield running
         running.close()

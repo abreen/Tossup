@@ -8,7 +8,7 @@
 - **Run many agents at once**, across providers and harnesses. Each session waits in a queue for the resource it needs.
 - **Reserve a resource for yourself** at any time, such as for playtesting or acceptance testing.
 - **Queue tasks for agents** from Claude Code, Codex and Google Antigravity in an experimental software factory. The factory waits its turn through Tossup too.
-- **Use the plan you already pay for.** The factory runs each agent's own command-line app headless, not the API, so signed in with a plan you avoid API prices.
+- **Use the plan you already pay for.** The factory runs each agent's own command-line app headless, not the API, so signed in with a plan you avoid API prices, unless that app is set to use an API key.
 - **Stay within your limits.** The factory caps how many agents run at once, and starts nothing new when your Claude or Codex plan is nearly used up.
 - **Keep your MCP servers as they are.** Tossup never proxies them. Agents connect directly, so when an app or its MCP server changes, Tossup doesn't have to. Only changes to the agents' own command-line apps can need an update.
 

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "tossup"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["mcp>=1.20,<2", "psutil>=6", "pystray>=0.19", "starlette>=0.37", "uvicorn>=0.30", "pillow>=10"]
+dependencies = ["mcp>=1.21.1,<2", "psutil>=6", "pystray>=0.19", "starlette>=0.37", "uvicorn>=0.30", "pillow>=10.4"]
 license = "MIT AND OFL-1.1"
 license-files = ["LICENSE", "web/THIRD-PARTY.txt", "web/fonts/*-OFL.txt"]
 

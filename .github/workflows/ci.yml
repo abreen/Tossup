@@ -37,6 +37,8 @@ jobs:
           powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Menu $env:RUNNER_TEMP
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\.venv\Scripts\tossup.exe check
+      - name: Check that the tray icon and the agents' server load
+        run: .\.venv\Scripts\python -c "from mcp.server.fastmcp import FastMCP; from tossup.tray import board_icon; board_icon()"
       - run: .\.venv\Scripts\pip install -e .[test]
       - run: .\.venv\Scripts\playwright install chromium
       - run: .\.venv\Scripts\python -m pytest tests
