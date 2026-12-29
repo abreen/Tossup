@@ -673,14 +673,23 @@ function actionBar(...buttons: HTMLElement[]) {
   return bar;
 }
 
+/** A bar that says something, or takes words, beside the buttons that act on it. */
+function decisionBar(bar: HTMLElement, heading: string, parts: (Node | string)[], buttons: HTMLElement[]) {
+  bar.className = "bar decision";
+  buttons.forEach(item => item.id ||= "action-" + item.textContent);
+  const about = el("div"), group = el("div", "", "buttons");
+  about.append(el("h2", heading, "question"), ...parts);
+  group.append(...buttons);
+  bar.append(about, group);
+  return bar;
+}
+
 /** Ask in place of the page's buttons. */
 function ask(question: string, action: string, accept: (value: string) => void,
              options: { danger?: boolean; input?: string; files?: string[] } = {}) {
   const { danger = false, input = "", files } = options;
-  const form = el("form", "", "bar decision");
-  const about = el("div");
-  about.append(el("h2", question, "question"));
-  if (files) about.append(el("p", files.join("\n"), "files"));
+  const form = el("form"), parts: Node[] = [];
+  if (files) parts.push(el("p", files.join("\n"), "files"));
   const no = button("Cancel", "", cancelDecision), yes = el("button", action, danger ? "destructive" : "primary");
   no.id = "no";
   yes.id = "yes";
@@ -692,11 +701,9 @@ function ask(question: string, action: string, accept: (value: string) => void,
     const check = () => yes.disabled = !words!.value.trim();
     words.addEventListener("input", check);
     check();
-    about.append(box);
+    parts.push(box);
   }
-  const buttons = el("div", "", "buttons");
-  buttons.append(no, yes);
-  form.append(about, buttons);
+  decisionBar(form, question, parts, [no, yes]);
   form.onsubmit = event => {
     event.preventDefault();
     if (!saving) accept(words?.value.trim() ?? "");
@@ -946,6 +953,7 @@ function drawTask(task: Task, entries: Entry[]) {
   top.append(el("h2", task.title), el("span", String(id), "number"));
   const content: Node[] = [top];
   const main: Node[] = [], actions: HTMLElement[] = [];
+  let reply: Reply | undefined;
   const act = (op: string, args: object, done = closeTask, key = "") => void change(op, args, () => {
     drafts.delete(key);
     done();
@@ -959,15 +967,18 @@ function drawTask(task: Task, entries: Entry[]) {
   }
 
   if (permission) {
-    content.push(...permissionView(task, permission, actions, act));
+    const view = permissionView(task, permission, actions, act);
+    content.push(...view.content);
+    reply = view.reply;
   } else if (stage === "Needs you" || stage === "Stuck") {
     const question = stage === "Needs you", key = id + ":reply";
     const { box, input: words } = textArea("reply", key);
-    const send = button(question ? "Reply" : "Send back", "primary", () => resume(key)(words.value.trim()));
-    const check = () => send.disabled = !words.value.trim();
+    const send = button(question ? "Reply" : "Add to queue", "primary", () => resume(key)(words.value.trim()));
+    const check = () => send.disabled = question && !words.value.trim();
     words.addEventListener("input", check);
     check();
-    main.push(quote(question ? "Question" : "Stuck", report(task)), field(question ? "Your answer" : "Instructions", box));
+    main.push(quote(question ? "Question" : "Stuck", report(task)));
+    reply = { heading: question ? "Your answer" : "Instructions (optional)", box, input: words };
     actions.push(send);
   } else if (stage === "Working" || stage === "Merging") {
     const time = el("p", workingState(task), "since");
@@ -998,8 +1009,12 @@ function drawTask(task: Task, entries: Entry[]) {
     aside.push(files);
   }
   content.push(...(clips.length ? columns("watch", [...main, ...aside], [recordings(clips, id => api("Preview", { id }))]) : columns("read", main, aside)));
-  draw(content, actionBar(...actions), entries);
+  reply?.input.setAttribute("aria-label", reply.heading);
+  draw(content, reply ? decisionBar(el("div"), reply.heading, [reply.box], actions) : actionBar(...actions), entries);
 }
+
+/** Words that go with a task's buttons. */
+type Reply = { heading: string; box: HTMLElement; input: HTMLTextAreaElement };
 
 function permissionView(task: Task, permission: Permission, actions: HTMLElement[],
                         act: (op: string, args: object, done?: () => void, key?: string) => void) {
@@ -1008,6 +1023,7 @@ function permissionView(task: Task, permission: Permission, actions: HTMLElement
     if (task.permissions.length === 1) closeTask();
   }, key);
   const left: Node[] = [];
+  let reply: Reply | undefined;
   if (info.insisted) {
     if (info.denial) left.push(quote("You denied this", info.denial, true));
     left.push(quote("The agent’s explanation", info.explanation));
@@ -1015,7 +1031,7 @@ function permissionView(task: Task, permission: Permission, actions: HTMLElement
       value => answer("deny", value), { danger: true, input: key })));
   } else {
     const { box, input: why } = textArea("denial", key);
-    left.push(field("Reason for denial", box));
+    reply = { heading: "Reason for denial", box, input: why };
     const deny = button("Deny", "", () => answer("deny", why.value.trim()));
     const check = () => deny.disabled = !why.value.trim();
     why.addEventListener("input", check);
@@ -1028,7 +1044,7 @@ function permissionView(task: Task, permission: Permission, actions: HTMLElement
     if (part.code) box.lastElementChild!.className = "code";
     return box;
   });
-  return [el("p", info.summary, "request"), ...columns("ask", left, right)];
+  return { content: [el("p", info.summary, "request"), ...columns("ask", left, right)], reply };
 }
 
 function workingState(task: Task) {

@@ -10,9 +10,12 @@ a tab returns to the board.
 | Ready | Edit, move to the Backlog, delete |
 | Working | Stop |
 | Needs you | The question and a reply |
-| Stuck | The reason and new instructions, discard |
+| Stuck | The reason, add to the queue with optional instructions, [discard](worktrees.md#discard) |
 | Review | The report, [merge](merging.md), send back, [discard](worktrees.md#discard) |
 | Done | The report, discard |
+
+A reply, instructions or a reason for denial is written beside the button that
+sends it.
 
 A [permission request](permissions.md) is shown first, with Allow and Deny. A new task can go to the Backlog or straight to the queue. In an archived
 [project](projects.md), tasks can be edited but not added to the queue.

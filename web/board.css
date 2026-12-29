@@ -523,7 +523,7 @@ input:focus, .editor:focus-within { outline: 2px solid var(--link); outline-offs
 .decision .files { max-height: 30dvh; overflow-y: auto; font-size: 14px; line-height: 21px; }
 .decision .buttons { gap: 12px; }
 .decision:has(textarea) .buttons { align-self: end; }
-.editor:has(#reason) { --instance-font-size: 14px; --instance-line-height: 21px; height: 80px; resize: none; }
+.decision .editor { --instance-font-size: 14px; --instance-line-height: 21px; height: 80px; resize: none; }
 
 /* Digits line up from card to card. After the rules above, whose font shorthand would reset it. */
 .number, .task-number, .elapsed, .since, i, time, .mark span:first-child { font-variant-numeric: tabular-nums; }
@@ -580,5 +580,5 @@ input:focus, .editor:focus-within { outline: 2px solid var(--link); outline-offs
   .bar > .error + .buttons { margin-left: auto; }
   .decision > :first-child { flex-basis: 100%; }
   input { font-size: 16px; }
-  .editor, .editor:has(#reason) { --instance-font-size: 16px; --instance-line-height: 25px; }
+  .editor, .decision .editor { --instance-font-size: 16px; --instance-line-height: 25px; }
 }
