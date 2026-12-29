@@ -15,7 +15,7 @@ from starlette.routing import Route
 
 from .board import EVIDENCE, Board
 from .core import Refused
-from .tray import Operator, board_icon, match_windows, notifier
+from .tray import Operator, board_icon, match_windows, menu_open, notifier
 from .workers import Factory
 
 
@@ -239,7 +239,8 @@ def desktop(home, c, settings):
                     next_refresh = time.monotonic() + 15
                 operator.pump()
                 factory.pump()
-                icon.update_menu()
+                if not menu_open():  # An update destroys it, and it stops following the mouse.
+                    icon.update_menu()
                 if lines := operator.changes():
                     notify(lines)
                 operator.loop_error = ""

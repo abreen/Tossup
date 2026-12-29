@@ -1,6 +1,7 @@
 """Windows operator controls. Integrations supply their own application menus."""
 
 import ctypes
+import ctypes.wintypes
 import json
 import threading
 import time
@@ -39,6 +40,23 @@ def match_windows():
         return
     allow(1)  # Dark when Windows is.
     flush()
+
+
+def menu_open():
+    """Whether the tray's menu is on screen. It belongs to the main thread."""
+
+    class Info(ctypes.Structure):  # GUITHREADINFO
+        _fields_ = [
+            ("size", ctypes.wintypes.DWORD),
+            ("flags", ctypes.wintypes.DWORD),
+            ("windows", ctypes.wintypes.HWND * 6),
+            ("caret", ctypes.wintypes.RECT),
+        ]
+
+    info = Info(size=ctypes.sizeof(Info))
+    thread = threading.main_thread().native_id
+    ctypes.windll.user32.GetGUIThreadInfo(thread, ctypes.byref(info))
+    return bool(info.flags & 0x4)  # GUI_INMENUMODE
 
 
 def reserve(c, root, targets, pid=None):
