@@ -228,7 +228,7 @@ class Coordinator:
                 )
             except sqlite3.IntegrityError:
                 raise Refused(
-                    "The client reused the ID of a call that has not finished"
+                    "The client reused the ID of a call that has not finished. If it refuses every call, remove older Tossup hooks from its settings"
                 ) from None
         try:
             if name in self.apps:

@@ -468,6 +468,24 @@ def test_merging_integrated_work(project):
     assert git(root, "rev-parse", "HEAD") == head
 
 
+def test_reuse_skips_a_worktree_with_new_files(project):
+    p, root = project
+    b = Board(p.c)
+    trees = []
+    for n in range(2):
+        task = ready(b)
+        trees.append(b.prepare(task))
+        if n:  # The first is Done by now and could be reused.
+            assert trees[0] != trees[1]
+        b.report(task["run"], "Review", "done")
+        b.end(task["run"])
+        b.merge(task["id"])
+        if not n:
+            (trees[0] / "stray.txt").write_text("keep")
+    assert b.prepare(ready(b)) == trees[1]
+    assert (trees[0] / "stray.txt").exists()
+
+
 def test_claims_and_reuse_exclude_each_other(project, monkeypatch):
     p, root = project
     b = Board(p.c)
@@ -490,7 +508,7 @@ def test_claims_and_reuse_exclude_each_other(project, monkeypatch):
     # A claim made after the factory chose this worktree is seen once the fence is up.
     monkeypatch.setattr(b, "reusable", usable)
     task = ready(b)
-    assert task["recycle"]["tree"] == str(tree)
+    assert [r["tree"] for r in task["recycle"]] == [str(tree)]
     p.assets(tree, "claim", ["early.bin"])
     assert b.prepare(task) != tree
     assert p.assets(tree, "list")["early.bin"] == str(tree)

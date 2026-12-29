@@ -99,6 +99,7 @@ test("a Codex request shows its item, how long it lasts, and nothing twice", () 
     { label: "Changed file", text: "b" }, { label: "Moved to", text: "c" }, { label: "Changes", text: "(empty)", code: true }]);
   // Nothing unfamiliar is dropped.
   expect(changed([{ path: "a", kind: { type: "add" }, diff: "new", mode: "777" }])[0].text).toContain("Mode: 777");
+  expect(changed([{ path: "a", kind: { type: "update", mode: "777" }, diff: "new" }])[0].text).toContain("777");
   // Requests stored before Tossup kept the item.
   expect(explain(permission({ method: "item/fileChange/requestApproval", details: ids }))).toMatchObject({ summary: "File Change", parts: [] });
 });

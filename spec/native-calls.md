@@ -19,8 +19,7 @@ either of these:
 - Makes another call to Tossup, because clients run those in order
 - Finishes the turn
 
-A [worker](workers.md) that closes proves nothing more than this.
-This never settles an interrupted call, or one that started after the report
+A [worker](workers.md) that closes proves nothing more than this. It never settles an interrupted call, or one that started after the report
 did. It proves nothing in Codex, where a script can go on, and even end its
 turn, while its call still runs.
 
@@ -43,9 +42,9 @@ that is stopped never completes, so it needs [Recover](recovery.md).
 
 These logs are private formats, tested with Claude Code 2.1.334 and Codex
 0.179. A log that is missing or has changed proves nothing. A client update can
-therefore cause more recoveries, but not hand an app over early. The exception
-is the message Claude sends when it moves a call to the background. If its
-wording changes, Tossup takes the call as finished.
+therefore cause more recoveries, but not hand an app over early. The exceptions
+are Claude's messages that it moved a call to the background or stopped waiting
+for one. If their wording changes, Tossup takes the call as finished.
 
 ## Reused IDs
 
@@ -61,6 +60,10 @@ working. A call left open by an earlier turn, or by a Codex turn that ended, is
 marked as interrupted. It stays open until the client reports or logs its end,
 or the operator uses [Recover](recovery.md). Rejecting a call in a way that stops the turn looks the
 same.
+
+A call that Claude Code stops waiting for, such as after a timeout or a lost
+connection, is marked in the same way. Tossup knows these by Claude's own error
+messages.
 
 This depends on the turn ID that clients send. A call without one is refused.
 Claude Code sends none until the first message after it starts or resumes.

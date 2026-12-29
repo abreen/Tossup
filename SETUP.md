@@ -113,7 +113,7 @@ Ending a session also releases its apps, except in Antigravity. To use an app yo
 
 ## Connect your agents
 
-Repeat this whenever `servers` or `native` changes, and after updating Tossup. These commands print the entries to add and change nothing:
+Repeat this whenever `servers` or `native` changes, and after updating Tossup. To update, quit Tossup, pull, and run `setup.ps1` again. Replace the old Tossup hooks instead of keeping both, or every app call is refused. These commands print the entries to add and change nothing:
 
 ```powershell
 & $tool preview claude

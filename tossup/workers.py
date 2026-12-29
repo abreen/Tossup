@@ -28,21 +28,20 @@ def interpreter():
 
 def hooks(client, settings, home):
     check_servers(settings["servers"], client)
+    servers = sorted(set(map(tool_name, ["tossup", *settings["servers"]])))
+    names = "|".join(servers).replace("_", "[-_]")
     # Isolated, so a project cannot supply its own tossup package.
     command = f'"{interpreter()}" -I -m tossup.cli hook "{home}"'
     if client == "codex" and os.name == "nt":
         command = "& " + command
     if client == "antigravity":
         command += " antigravity"  # Even an unreadable event needs its kind of answer.
-        names = "|".join(map(tool_name, ["tossup", *settings["servers"]]))
         run = [dict(type="command", command=command, timeout=60)]
         tools = [dict(matcher=f"^(call_mcp_tool|mcp_({names})_.*)$", hooks=run)]
         return dict(PreToolUse=tools, PostToolUse=tools, PreInvocation=run, Stop=run)
     events = ["PreToolUse", "PostToolUse"]
     if client == "claude":
         events.append("PostToolUseFailure")
-    servers = map(tool_name, ["tossup", *settings["servers"]])
-    names = "|".join(map(re.escape, sorted(set(servers))))
     run = [dict(type="command", command=command, timeout=60)]
     result = {k: [dict(matcher=f"^mcp__({names})__", hooks=run)] for k in events}
     # Codex allows a session end hook three seconds. The release continues without it.
@@ -240,8 +239,15 @@ def connections(settings, agent, home):
 def kill(known, apps=()):
     """Stop processes and their children, except applications a Tossup server opened. Each is
     known by its ID and creation time. Return those still running."""
+    alive, family = [], {}
+    for pid, born in known:
+        with suppress(psutil.NoSuchProcess):
+            p = psutil.Process(pid)
+            if p.create_time() == born:  # Windows reuses process IDs.
+                alive.append(p)
+    if not alive:  # An application that cannot be checked matters only if it could be closed.
+        return []
     keep = {p.pid for app in apps if hasattr(app, "process") and (p := app.process())}
-    family = {}
 
     def collect(p):
         if p.pid in keep:
@@ -254,13 +260,8 @@ def kill(known, apps=()):
         for child in children:
             collect(child)
 
-    for pid, born in known:
-        try:
-            p = psutil.Process(pid)
-            if p.create_time() == born:  # Windows reuses process IDs.
-                collect(p)
-        except psutil.NoSuchProcess:
-            pass
+    for p in alive:
+        collect(p)
     for p in family:
         with suppress(psutil.Error):
             p.kill()
@@ -284,9 +285,9 @@ def approval(method, details, item):
     """A Codex request for the board, or None if it cannot show what would be allowed."""
     request = dict(method=method, details=details)
     if item:
-        request["item"] = {
-            k: v for k, v in item.items() if k not in ("id", "type", "status")
-        }
+        # The rest differs each time the agent asks for the same thing.
+        changing = "id type status processId startedAtMs completedAtMs durationMs"
+        request["item"] = {k: v for k, v in item.items() if k not in changing.split()}
     item = item or {}
     if method == "item/fileChange/requestApproval":
         if not item.get("changes"):
@@ -417,7 +418,10 @@ class Factory:
                     "--permission-prompt-tool",
                     "mcp__tossup__approve",
                     "--allowedTools",
-                    ",".join(f"mcp__{tool_name(name)}" for name in shared),
+                    ",".join(
+                        "mcp__" + re.sub(r"[^a-zA-Z0-9_-]", "_", name)
+                        for name in shared
+                    ),
                     "--disallowedTools",
                     "mcp__tossup__approve",
                 ]

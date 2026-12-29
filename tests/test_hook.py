@@ -667,13 +667,15 @@ def test_reused_call_id_is_refused(tmp_path):
         (["one.two", "one_two"], "claude codex antigravity"),
         (["app", "app__two"], "claude codex antigravity"),
         (["app", "app_"], "claude codex antigravity"),
+        (["one-two", "one_two"], "claude codex antigravity"),
         (["tossup__extra"], "claude codex antigravity"),
         (["tossup"], "claude codex antigravity"),
         (["App", "app"], "antigravity"),
         (["app", "app_two"], "antigravity"),
         (["Tossup"], "antigravity"),
         (["tossup_extra"], "antigravity"),
-        (["unreal-mcp", "blender-lab", "Blender", "build"], ""),
+        (["Blender", "blender-lab"], "antigravity"),
+        (["unreal-mcp", "blender-lab", "build"], ""),
     ],
 )
 def test_ambiguous_server_names(tmp_path, names, clients):
@@ -703,6 +705,50 @@ def test_ambiguous_server_names(tmp_path, names, clients):
             antigravity(servers, event)
     else:
         assert antigravity(servers, event)
+
+
+@pytest.mark.parametrize("spelled", ["my-lab", "my_lab"])
+def test_hyphenated_server(tmp_path, spelled):
+    """Codex 0.179 replaces a hyphen in a tool's name. Claude Code keeps it."""
+    c = Coordinator(tmp_path / "db", {"my-lab": "device"})
+    turn = dict(turn_id="t") if spelled == "my_lab" else dict(prompt_id="t")
+    event = tool_event(tmp_path, tool=spelled + "__edit", **turn)
+    for client in ("claude", "codex"):
+        entry = hooks(client, dict(servers=c.servers), "home")["PreToolUse"][0]
+        assert re.search(entry["matcher"], event["tool_name"])
+    with pytest.raises(Refused, match="Acquire"):
+        hook(c, event)
+    c.acquire("s", tmp_path, {"device": ""})
+    hook(c, event)
+    assert c.status()[0]["active"] == 1
+    call = dict(name=f"mcp_{spelled}_edit")
+    assert antigravity_server(c.servers, call) == "my-lab"
+
+
+@pytest.mark.parametrize(
+    "error, answered",
+    [
+        ("no F", True),
+        ("The export timed out after 5s", True),
+        ('MCP server "app" tool "edit" timed out after 4s', False),
+        ('MCP server "app" tool "edit" sent no response or progress for 9s', False),
+        ("MCP error -32000: Connection closed", False),
+        ("Connection closed", False),
+    ],
+)
+def test_claude_stops_waiting_for_a_call(tmp_path, error, answered):
+    """Claude reports a call it gave up on as an ordinary failure."""
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c.acquire("s", tmp_path, {"device": ""})
+    hook(c, tool_event(tmp_path, prompt_id="t"))
+    failed = dict(prompt_id="t", error=error, is_interrupt=False)
+    hook(c, tool_event(tmp_path, "PostToolUseFailure", **failed))
+    hook(c, tool_event(tmp_path, tool="tossup__release", call="2", prompt_id="t"))
+    if answered:
+        return c.release("s")
+    with pytest.raises(Refused, match="Outstanding"):
+        c.release("s")
+    assert "Recover" in c.status()[0]["reason"]
 
 
 def test_servers_of_one_app_may_look_alike():
@@ -879,6 +925,10 @@ def test_codex_configuration_names(tmp_path):
     )
     with pytest.raises(Refused, match="my.app"):
         connections(settings("my.app"), "codex", tmp_path)
+    worker = dict(models={"m": dict(agent="codex", enabled=True)})
+    assert check_clients(settings("my.app"), tmp_path)["codex"] == "ok"
+    with pytest.raises(Refused, match="my.app"):
+        check_clients(settings("my.app") | worker, tmp_path)
     for name in ("My Server", "caf\u00e9"):
         for make in (client_config, connections):
             with pytest.raises(Refused, match=name):

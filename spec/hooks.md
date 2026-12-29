@@ -23,7 +23,8 @@ client asks a hook that is turned off or not trusted.
 Clients replace spaces and punctuation in server names. Hooks match the
 client's spelling, so two apps' servers must not look alike:
 
-- `one.two` and `one_two` look the same in every client
+- `one.two`, `one-two` and `one_two` count as the same. Codex replaces hyphens
+  too
 - A name must not start with another and two underscores, such as `app` and
   `app__two`, or with `tossup__`
 - Antigravity also ignores case, and one underscore is enough

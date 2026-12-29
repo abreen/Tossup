@@ -87,6 +87,24 @@ def test_stop_keeps_an_application(project, client):
     assert client.child.is_running()
 
 
+def test_an_application_that_cannot_be_checked(project, client):
+    """It matters only while something is left to stop."""
+    f = factory_for(project)
+
+    def unknown():
+        raise RuntimeError("Another process has this ID")
+
+    f.board.c.apps["device"] = SimpleNamespace(process=unknown)
+    task, _ = working(f, client.row)
+    with pytest.raises(RuntimeError):
+        f.stop(task)
+    assert client.process.poll() is None and stage(f) == "Working"
+    client.process.kill()
+    client.process.wait(5)
+    f.stop(task)
+    assert stage(f) == "Stuck"
+
+
 def test_a_child_that_vanishes_does_not_save_the_client(project, client, monkeypatch):
     f = factory_for(project)
     task, _ = working(f, client.row)
@@ -340,7 +358,8 @@ def test_an_approved_retry_is_recognised_once(project):
         sent = dict(threadId="t", turnId=f"turn{n}", itemId=f"i{n}", startedAtMs=n)
         sent |= dict(approvalId=f"a{n}", command="del a", cwd="C:/lab") | changed
         method = "item/commandExecution/requestApproval"
-        return dict(method=method, details=sent, item=dict(command=sent["command"]))
+        item = dict(id=f"i{n}", command=sent["command"], startedAtMs=n, processId=str(n))
+        return workers.approval(method, sent, item)
 
     def allow():
         with f.board.c.transaction() as db:
@@ -352,7 +371,7 @@ def test_an_approved_retry_is_recognised_once(project):
     allow()
     assert f.board.ask(run, request(2), 0) == ("allow", "")
     assert f.board.ask(run, request(3), 0) == ("deny", "expired")
-    for changed in (dict(command="del b"), dict(cwd="C:/"), dict(kind="writeStdin")):
+    for changed in (dict(command="del b"), dict(cwd="C:/"), dict(kind="other")):
         allow()
         assert f.board.ask(run, request(2, **changed), 0) == ("deny", "expired")
 

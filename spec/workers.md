@@ -29,7 +29,7 @@ Antigravity settings do not apply to them.
 Stopping a worker closes the client and what it started, except apps that
 Tossup opened. This also works after Tossup was restarted. If something does not
 close, Stop says which process and the task stays Working, so it can be tried
-again. A Stop meant for an earlier run of the task is refused.
+again. If the client had already gone, Tossup cannot find what it left running. A Stop meant for an earlier run of the task is refused.
 
 A reservation with an unfinished call stays for [recovery](recovery.md), even if
 the client ended normally.

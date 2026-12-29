@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -304,7 +305,7 @@ class Projects:
                 continue
             if row["generation"] != identities[tree]:
                 raise Refused(
-                    f"Asset owner changed or is unverified: {tree}. Ask the operator to inspect that worktree, then run: tossup unclaim \"{project}\" \"{row['file']}\""
+                    f"Asset owner changed or is unverified: {tree}. Ask the operator to inspect that worktree, then run: & \"{Path(sys.executable).with_name('tossup.exe')}\" unclaim \"{project}\" \"{row['file']}\""
                 )
             key = (project, row["file"])
             if row["file"].lower() in changes[tree]:

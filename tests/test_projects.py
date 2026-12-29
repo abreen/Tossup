@@ -159,7 +159,7 @@ def test_unverified_claim(project, monkeypatch, capsys):
     with p.c.transaction() as db:
         db.execute("UPDATE assets SET generation=NULL WHERE file='old.bin'")
     for action in ("list", "claim", "release"):
-        with pytest.raises(Refused, match='tossup unclaim "lab" "old.bin"'):
+        with pytest.raises(Refused, match='tossup.exe" unclaim "lab" "old.bin"'):
             p.assets(root, action, ["old.bin"])
 
     def run(*args):

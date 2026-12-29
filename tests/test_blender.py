@@ -308,6 +308,13 @@ def test_busy_blender_refuses_a_call_in_time(blender, monkeypatch):
     busy.release(root, "one.blend")
 
 
+def test_a_record_of_a_closed_blender(blender):
+    """Windows can give its process ID to another program."""
+    app = blender[0]().apps["blender"]
+    app.state.write_text(json.dumps([os.getpid(), 1.0]))
+    assert app.process() is None
+
+
 def test_wrong_scene_or_process_is_refused(blender):
     c, root, port = blender
     for target in ("missing.blend", "../fake.py", "../outside.blend"):

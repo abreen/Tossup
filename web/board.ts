@@ -131,8 +131,10 @@ type Part = { label: string; text: string; code?: boolean };
 
 /** The files a change touches, each with what changes in it. */
 function fileChanges(changes: unknown): Part[] | null {
-  const known = (c: any) => typeof c?.path === "string" && typeof c.diff === "string" &&
-    Object.keys(c).every(key => ["path", "kind", "diff"].includes(key));  // Anything else is shown as it came.
+  const only = (value: object, ...keys: string[]) => Object.keys(value).every(key => keys.includes(key));
+  const known = (c: any) => typeof c?.path === "string" && typeof c.diff === "string" && only(c, "path", "kind", "diff") &&
+    ["add", "delete", "update"].includes(c.kind?.type ?? c.kind) &&
+    (typeof c.kind === "string" || only(c.kind, "type", "move_path"));  // Anything else is shown as it came.
   if (!Array.isArray(changes) || !changes.length || !changes.every(known)) return null;
   return changes.flatMap(({ path, kind, diff }) => {
     const type = kind?.type ?? kind, whole = type === "add" || type === "delete";

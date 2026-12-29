@@ -118,11 +118,10 @@ class Blender:
         pid, born = json.loads(self.state.read_text())
         try:
             p = psutil.Process(pid)
+            # Windows reuses process IDs.
+            return p if p.create_time() == born and Path(p.exe()) == self.exe else None
         except psutil.NoSuchProcess:
             return None
-        if p.create_time() != born or Path(p.exe()) != self.exe:
-            raise RuntimeError("Another process has Blender's ID")
-        return p
 
     def run(self, code, writes=False):
         """Reading changes nothing, so a Blender too busy to answer is a refusal. When the code

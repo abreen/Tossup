@@ -40,9 +40,10 @@ def checkout(folder):
     return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), folder)
 
 
-def tool_name(server):
-    """Clients replace other characters when they name a server's tools."""
-    return re.sub(r"[^a-zA-Z0-9_-]", "_", server)
+def tool_name(name):
+    """Clients replace other characters when they name a server's tools. Codex also replaces
+    hyphens, which Claude keeps, so compare both names in this form."""
+    return re.sub(r"[^a-zA-Z0-9_]", "_", name)
 
 
 def check_servers(servers, client):
@@ -126,18 +127,20 @@ def check_settings(settings):
 def check_clients(settings, home):
     """What each client can use. A name that one client cannot use is fine if only the others
     have it, so this fails only when the settings suit none or a model needs that client."""
-    from .workers import client_config
+    from .workers import client_config, connections
 
+    needed = {
+        m["agent"] for m in settings.get("models", {}).values() if m.get("enabled")
+    }
     result = {}
     for agent in AGENTS:
         try:
             client_config(settings, agent, home)
+            if agent == "codex" and agent in needed:  # Its workers accept fewer names.
+                connections(settings, agent, home)
             result[agent] = "ok"
         except Refused as error:
             result[agent] = str(error)
-    needed = {
-        m["agent"] for m in settings.get("models", {}).values() if m.get("enabled")
-    }
     for agent, state in result.items():
         # The other clients refuse every name that Claude cannot tell apart.
         if state != "ok" and (agent == "claude" or agent in needed):
@@ -147,7 +150,7 @@ def check_clients(settings, home):
 
 def antigravity_server(servers, call):
     """Antigravity names the server in the arguments, or in the name of a preloaded tool."""
-    name = call["name"].casefold()
+    name = tool_name(call["name"]).casefold()
     asked = tool_name((call.get("args") or {}).get("ServerName") or "").casefold()
     for server in sorted(["tossup", *servers], key=len, reverse=True):
         spelled = tool_name(server).casefold()
@@ -252,6 +255,17 @@ def ended(log, proof):
     return dict(codex=codex_ended, claude=claude_ended)[client](log, name)
 
 
+def gave_up(event):
+    """Whether Claude stopped waiting for a server, or lost it, rather than getting an answer.
+    The app may still be working."""
+    if event.get("is_interrupt"):
+        return True
+    error = event.get("error")
+    return isinstance(error, str) and bool(
+        re.match(r'MCP server "|MCP error -3200[01]\b|Connection closed$', error)
+    )
+
+
 def background_task(event):
     """The ID of the task if Claude moved this call to the background. It reports such a call
     at once, while the app keeps working."""
@@ -325,7 +339,7 @@ def hook(c, event, key=None, sent=None):
                 )
         return
     for server in sorted(c.servers, key=len, reverse=True):
-        if not name.startswith("mcp__" + tool_name(server) + "__"):
+        if not tool_name(name).startswith("mcp__" + tool_name(server) + "__"):
             continue
         if key:
             native = event["session_id"]
@@ -361,8 +375,7 @@ def hook(c, event, key=None, sent=None):
                     # Codex also sends no event for a failed call.
                     proof=f"codex:{call}" if client == "codex" else "",
                 )
-            case "PostToolUseFailure" if event.get("is_interrupt"):
-                # The application may still be working.
+            case "PostToolUseFailure" if gave_up(event):
                 c.interrupted(session, agent, None, call, sent)
             case _ if client == "claude" and (task := background_task(event)):
                 c.outlast(session, server, call, f"claude:{task}", sent)

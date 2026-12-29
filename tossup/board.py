@@ -322,14 +322,12 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                     continue
                 run = uuid.uuid4().hex
                 self.log(db, r["id"], "factory", "Started")
-                recycle = None
+                recycle = []
                 if not r["tree"]:
-                    candidate = db.execute(
-                        "SELECT * FROM tasks WHERE stage='Done' AND project=? AND tree!='' AND tree NOT IN (SELECT root FROM requests) ORDER BY id LIMIT 1",
+                    recycle = db.execute(
+                        "SELECT * FROM tasks WHERE stage='Done' AND project=? AND tree!='' AND tree NOT IN (SELECT root FROM requests) ORDER BY id",
                         (r["project"],),
-                    ).fetchone()
-                    if candidate:
-                        recycle = dict(candidate)
+                    ).fetchall()
                 db.execute(
                     "UPDATE tasks SET stage='Working',model=?,run=?,report='',client='' WHERE id=?",
                     (model, run, r["id"]),
@@ -344,9 +342,10 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             # Recorded first, so an interrupted start can be matched to its worktree.
             with self.c.transaction() as db:
                 db.execute("UPDATE tasks SET branch=? WHERE run=?", (branch, r["run"]))
-            prior = r.get("recycle")
-            if prior and self.recycle(r, prior, branch):
-                tree = Path(prior["tree"])
+            for prior in r.get("recycle", ()):
+                if self.recycle(r, prior, branch):
+                    tree = Path(prior["tree"])
+                    break
             else:
                 git(root, "worktree", "add", "-b", branch, str(tree), r["base"])
                 with self.c.transaction() as db:
