@@ -10,7 +10,8 @@ It is refused when:
 - The worktree is not [clean](worktrees.md#clean)
 - The main checkout has uncommitted changes. Untracked files, and changes Git was
   told to ignore, are fine there unless the merge would overwrite one
-- Either checkout has a reservation, or an app has it open
+- Either checkout has a reservation, or an app has it open. The reason names
+  the app and file
 - A changed file is missing its [claim](file-claims.md)
 
 A refused task stays in Review with the reason in its

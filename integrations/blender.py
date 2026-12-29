@@ -175,8 +175,9 @@ class Blender:
         return file
 
     def external(self, *paths, unknown=True):
-        """Whether a Blender that Tossup did not open has a scene here. One whose scene is unknown
-        counts only when `unknown` is set."""
+        """Says which scene a Blender that Tossup did not open has here, if any. One whose scene is
+        unknown counts only when `unknown` is set."""
+        unclear = "Blender is open, but Tossup cannot tell which file it has"
         owned = self.process()
         pids = {
             p.pid
@@ -184,7 +185,7 @@ class Blender:
             if (p.info["name"] or "").lower() == "blender.exe" and p != owned
         }
         if not pids:
-            return False
+            return None
         user = ctypes.windll.user32
         scenes = {}
 
@@ -212,7 +213,7 @@ class Blender:
                 except psutil.NoSuchProcess:
                     continue
                 except psutil.AccessDenied:
-                    return True
+                    return unclear
                 scene = next(
                     (
                         Path(arg).resolve()
@@ -223,10 +224,10 @@ class Blender:
                 )
             if scene is None:
                 if unknown:
-                    return True
+                    return unclear
             elif any(scene.is_relative_to(path) for path in paths):
-                return True
-        return False
+                return f"Blender has {scene} open"
+        return None
 
     def check_external(self, file, **options):
         if self.external(file, **options):
@@ -278,12 +279,13 @@ class Blender:
             raise
 
     def conflicts(self, *trees):
-        if self.external(*trees):
-            return True
+        if found := self.external(*trees):
+            return found
         if not self.process():
-            return False
+            return None
         file = Path(self.run("result=bpy.data.filepath"))
-        return any(file.is_relative_to(tree) for tree in trees)
+        if any(file.is_relative_to(tree) for tree in trees):
+            return f"Blender has {file} open"
 
     def close(self):
         p = self.process()

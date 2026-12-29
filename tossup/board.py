@@ -487,6 +487,13 @@ CREATE TABLE IF NOT EXISTS usage_windows(
             with self.c.transaction() as db:
                 db.execute("DELETE FROM requests WHERE ticket=?", (ticket,))
 
+    def check_apps(self, retry, *trees):
+        for name, app in self.c.apps.items():
+            if hasattr(app, "conflicts") and (found := app.conflicts(*trees)):
+                if found is True:  # The integration does not say what is open.
+                    found = f"{name} has files open in {' or '.join(map(str, trees))}"
+                raise Refused(f"{found}. Close it, then {retry}")
+
     def reusable(self, prior, project):
         tree = Path(prior["tree"])
         try:
@@ -821,9 +828,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 )
             if not gone and git(tree, *COMMON) != git(p[0], *COMMON):
                 raise Refused("Task branch or repository changed")
-            for app in self.c.apps.values():
-                if hasattr(app, "conflicts") and app.conflicts(tree):
-                    raise Refused("An app is open in this worktree. Close it, then try again")
+            self.check_apps("try again", tree)
             if not gone:
                 if not clean(tree):
                     raise Refused("The worktree has uncommitted edits.")
@@ -933,9 +938,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 "--untracked-files=no",
             ) or not clean(tree):
                 raise Refused("Commit or undo the open edits in both worktrees")
-            for app in self.c.apps.values():
-                if hasattr(app, "conflicts") and app.conflicts(root, tree):
-                    raise Refused("An app is open in one of these worktrees. Close it, then merge again")
+            self.check_apps("merge again", root, tree)
             self.projects.assets(tree, "merge")
             git(root, "merge", "--ff-only", "--no-overwrite-ignore", r["tip"])
             # Git also succeeds when the work was integrated before. That counts as merged.

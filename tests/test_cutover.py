@@ -103,6 +103,28 @@ def test_reuse_respects_ownership(project, case, monkeypatch):
         assert next(t for t in b.tasks() if t["id"] == task["id"])["tree"] == str(tree)
 
 
+@pytest.mark.parametrize("found", ["Device has work.txt open", True])
+def test_open_app_is_named(project, found):
+    from types import SimpleNamespace
+
+    p, root = project
+    b = Board(p.c)
+    task = take(b)
+    tree = b.prepare(task)
+    b.report(task["run"], "Review", "done")
+    b.end(task["run"])
+    p.c.apps["device"] = SimpleNamespace(conflicts=lambda *trees: found)
+    said = "device has files open in" if found is True else found
+    with pytest.raises(Refused, match=f"^{said}.*Close it, then merge again$"):
+        b.merge(task["id"])
+    assert b.tasks()[0]["stage"] == "Review"
+    with pytest.raises(Refused, match=f"^{said}.*Close it, then try again$"):
+        b.discard(task["id"])
+    assert tree.exists()
+    p.c.apps.pop("device")
+    b.merge(task["id"])
+
+
 def test_stale_recovery_and_wait(project, monkeypatch):
     p, root = project
     c = p.c

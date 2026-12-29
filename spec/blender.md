@@ -46,6 +46,11 @@ same scene. The operator can close it, or let Tossup take it over by giving its
 process ID under **Reserve an app** in the tray. Save or revert the scene first if
 Tossup asks.
 
+A merge, or discarding a task, is refused while Blender has a scene open in one of
+the worktrees involved. The reason names the scene. A Blender that Tossup did not
+open and that shows no file also counts, and the reason says that its file is
+unknown.
+
 **Open for myself** in the tray reserves Blender and opens a scene for the
 operator.
 

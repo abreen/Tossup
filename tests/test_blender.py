@@ -132,7 +132,8 @@ def test_scene_is_opened_saved_and_handed_over(blender):
     app = c().apps["blender"]
     assert app.process() == first
     assert app.run("result=bpy.data.filepath") == str(root / "two.blend")
-    assert app.conflicts(root) and not app.conflicts(root / "elsewhere")
+    assert app.conflicts(root) == f"Blender has {root / 'two.blend'} open"
+    assert not app.conflicts(root / "elsewhere")
 
 
 def test_unsaved_work_is_never_replaced(blender):
@@ -200,6 +201,27 @@ def test_unknown_blender_blocks_only_a_new_reservation(blender):
     beside().begin("a", "blender-mcp", "1", root)
     beside().finish("a", "blender-mcp", "1")
     beside().release("a")
+
+
+def test_blender_with_no_known_file_says_so(blender, monkeypatch):
+    from types import SimpleNamespace
+
+    import psutil
+
+    c, root, _ = blender
+    app = c().apps["blender"]
+    monkeypatch.undo()
+    # No window belongs to this process, so only its command line can name a file.
+    other = SimpleNamespace(pid=-1, info={"name": "blender.exe"})
+    args = ["blender.exe"]
+    monkeypatch.setattr(psutil, "process_iter", lambda *_: [other])
+    monkeypatch.setattr(
+        psutil, "Process", lambda _: SimpleNamespace(cmdline=lambda: args)
+    )
+    assert "cannot tell which file" in app.conflicts(root)
+    args.append(str(root / "one.blend"))
+    assert app.conflicts(root) == f"Blender has {root / 'one.blend'} open"
+    assert not app.conflicts(root / "elsewhere")
 
 
 def test_file_changed_between_owners_is_loaded(blender):

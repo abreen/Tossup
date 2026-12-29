@@ -50,7 +50,7 @@ Never report success because time has passed.
 | `close()` | Save, close and confirm the exit. Adds Save and close to the reservation’s tray menu. |
 | `adopt(root, target, pid)` | Take over a process the operator already opened, after checking it. |
 | `requirements(root, target)` | List other resources that must be reserved in the same request. |
-| `conflicts(*trees)` | Return true if the app has files open in these worktrees. Checked before a merge, discard or worktree reuse. |
+| `conflicts(*trees)` | If the app has files open in these worktrees, return a short sentence naming them, without a final period, such as `Blender has C:\game\one.blend open`. The operator sees it. If the app cannot tell, say so. Otherwise return `None`. Checked before a merge, discard or worktree reuse. |
 | `process()` | Return the `psutil.Process` or `None`. Stopping a worker then leaves the app running. |
 | `asset_path(root, path)` | Turn an app's own asset name into a path in the worktree. Return other paths unchanged. |
 | `recordings(tree, since)` | List recordings made since a Unix time, as `{"video": path, "marks": [text]}`, to attach to a worker's task. |
