@@ -15,7 +15,7 @@ earlier workers wrote. A project can add instructions with
 | Client | How it runs |
 | --- | --- |
 | Claude Code | Auto mode |
-| Codex | Workspace sandbox, without network access. It starts only if Tossup's [hooks](hooks.md) are trusted |
+| Codex | Workspace sandbox, without network access. It starts only if Tossup's [hooks](hooks.md) are trusted, and stops if they did not check a call to a shared app |
 | Antigravity | Asks before edits and commands. It stops if Tossup's [hooks](hooks.md) do not run |
 
 Tossup's tools and the shared servers need no approval, because reservations

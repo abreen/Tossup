@@ -355,3 +355,75 @@ def test_an_approved_retry_is_recognised_once(project):
     for changed in (dict(command="del b"), dict(cwd="C:/"), dict(kind="writeStdin")):
         allow()
         assert f.board.ask(run, request(2, **changed), 0) == ("deny", "expired")
+
+
+def app_call(i, server="app", tool="work"):
+    """A call to an app, and the prompt that follows it. The prompt does not name the call."""
+    item = dict(id=f"exec-{i}", type="mcpToolCall", status="inProgress", arguments={})
+    meta = dict(codex_approval_kind="mcp_tool_call", tool_name=tool, tool_params={})
+    asked = dict(threadId="thread", turnId="turn", serverName=server, mode="form")
+    asked |= dict(message="Allow?", requestedSchema=dict(type="object", properties={}))
+    return [
+        started(**item, server=server, tool=tool),
+        dict(id=i, method="mcpServer/elicitation/request", params=asked | dict(_meta=meta)),
+    ]
+
+
+ACCEPTED = dict(action="accept", content={})
+
+
+def test_codex_app_calls_need_the_hook_and_not_the_operator(project):
+    p, root = project
+    p.c.servers["other"] = "device"
+    p.c.acquire("r", root, {"device": ""})
+    for i in (10, 11):
+        p.c.begin("r", "app", f"exec-{i}", root, turn="turn")
+    asked, replies = codex(project, *app_call(10), *app_call(11), completed())
+    assert not asked
+    assert [replies[i]["result"] for i in (10, 11)] == [ACCEPTED] * 2
+    call, prompt = app_call(10)
+    elsewhere = dict(prompt, params=dict(prompt["params"], threadId="child"))
+    for unchecked in (
+        app_call(12),
+        app_call(10, server="other"),
+        [call, app_call(10, tool="more")[1]],
+        [call, elsewhere],
+        # One checked call does not cover a second one beside it.
+        [call, app_call(12)[0], prompt, dict(prompt, id=12)],
+    ):
+        with pytest.raises(Refused, match="hooks"):
+            codex(project, *unchecked, completed())
+    # Ended calls are no longer in progress.
+    ended = dict(method="item/completed", params=call["params"])
+    with pytest.raises(Refused, match="hooks"):
+        codex(project, call, ended, prompt, completed())
+
+
+def test_codex_asks_the_operator_about_other_prompts(project):
+    own = app_call(10)[1]
+    del own["params"]["_meta"]
+    personal = app_call(11, server="personal")
+    asked, replies = codex(project, own, *personal, completed())
+    assert [a["details"]["serverName"] for a in asked] == ["app", "personal"]
+    assert [replies[i]["result"] for i in (10, 11)] == [ACCEPTED] * 2
+
+
+def test_codex_prompts_for_every_app_but_not_for_tossup(project, monkeypatch):
+    f = factory_for(
+        project,
+        models={"demo": dict(agent="codex", enabled=True)},
+        native={"app": dict(url="http://127.0.0.1:1/mcp")},
+    )
+    queued(f)
+    popen, flags = subprocess.Popen, []
+
+    def start(args, **options):
+        if args[0] != "codex":
+            return popen(args, **options)
+        flags.extend(args)
+        raise OSError("not started")
+
+    monkeypatch.setattr(workers.subprocess, "Popen", start)
+    f.work(f.board.take(f.settings))
+    modes = [a.rpartition("=")[2] for a in flags if "approval_mode" in a]
+    assert modes == ['"approve"', '"prompt"']

@@ -241,6 +241,17 @@ def kill(known, apps=()):
     return [[p.pid, born] for p, born in family.items() if p.is_running()]
 
 
+def recorded(c, run, call, server):
+    """Whether Tossup's hook checked this call and it has not ended."""
+    with c.transaction() as db:
+        return bool(
+            db.execute(
+                "SELECT 1 FROM calls WHERE session=? AND id=? AND server=?",
+                (run, call, server),
+            ).fetchone()
+        )
+
+
 def approval(method, details, item):
     """A Codex request for the board, or None if it cannot show what would be allowed."""
     request = dict(method=method, details=details)
@@ -394,7 +405,9 @@ class Factory:
                 args.extend(flags)
                 for name in shared:
                     key = f"mcp_servers.{name}.default_tools_approval_mode"
-                    args.extend(["-c", f"{key}={toml('approve')}"])
+                    # Tossup answers these prompts itself, once its hook has checked the call.
+                    mode = "approve" if name == "tossup" else "prompt"
+                    args.extend(["-c", f"{key}={toml(mode)}"])
             elif agent == "antigravity":
                 args = [cfg.get("exe", "agy"), "acp", *flags]
             else:
@@ -536,6 +549,18 @@ class Factory:
         if not complete:
             raise Refused("Worker interrupted")
 
+    def checked(self, run, items, thread, server, meta):
+        """Codex runs a call even if its hook fails. Its prompt does not say which call it is
+        for, so each checked call answers one prompt."""
+        wanted = (thread, server, meta.get("tool_name"))
+        for key, item in items.items():
+            if (key[0], item.get("server"), item.get("tool")) == wanted and recorded(
+                self.board.c, run, key[1], server
+            ):
+                del items[key]
+                return
+        raise Refused("Codex did not run Tossup's hooks. Update it and try again")
+
     def codex(self, p, t, cfg, prompt):
         step = 1  # Each of the four requests waits for the reply to the one before.
         thread = turn = None
@@ -634,7 +659,15 @@ class Factory:
                     send(id=i, error=dict(code=-32601, message="Unsupported request"))
                     continue
                 item = items.get((data.get("threadId"), data.get("itemId")))
-                if request := approval(method, data, item):
+                meta = data.get("_meta") or {}
+                server = data.get("serverName")
+                if (
+                    meta.get("codex_approval_kind") == "mcp_tool_call"
+                    and server in self.board.c.servers
+                ):
+                    self.checked(t["run"], items, data["threadId"], server, meta)
+                    decision, reason = "allow", ""
+                elif request := approval(method, data, item):
                     decision, reason = self.board.ask(t["run"], request)
                 else:
                     decision = "deny"

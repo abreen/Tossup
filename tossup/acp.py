@@ -4,6 +4,7 @@ import json
 
 from .cli import antigravity_server
 from .core import Refused
+from .workers import recorded
 
 
 def permitted(board, run, call):
@@ -15,12 +16,8 @@ def permitted(board, run, call):
     if server == "tossup":
         return "allow", ""
     if server:
-        with board.c.transaction() as db:
-            if db.execute(
-                "SELECT 1 FROM calls WHERE session=? AND id=? AND server=?",
-                (run, call["toolCallId"], server),
-            ).fetchone():
-                return "allow", ""
+        if recorded(board.c, run, call["toolCallId"], server):
+            return "allow", ""
         raise Refused("Antigravity did not run Tossup's hooks. Update it and try again")
     # A repeated request differs only in its ID.
     request = {k: v for k, v in call.items() if k != "toolCallId"}
