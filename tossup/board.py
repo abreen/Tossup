@@ -203,14 +203,14 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                 raise Refused("The task has changed. Reopen it to continue.")
             if any(r[k] != v for k, v in (fields.get("expected") or {}).items()):
                 raise Refused(
-                    "This task was edited elsewhere. Your draft is kept. Compare it with the current task before saving again."
+                    "This task was edited elsewhere. Your draft is kept."
                 )
             if db.execute(
                 "SELECT 1 FROM requests WHERE phase='switching' AND root=?",
                 (r["tree"],),
             ).fetchone():
                 raise Refused("This task is being discarded")
-            if action in ("Ready", "Backlog", "Edit", "Top", "Place"):
+            if action in ("Ready", "Backlog", "Edit", "Place"):
                 self.get(db, task, ["Ready", "Backlog"])
                 if (
                     action == "Edit"
@@ -259,7 +259,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                         "SELECT id,project,section FROM tasks WHERE stage=? AND id!=? ORDER BY place,id",
                         (stage, task),
                     ).fetchall()
-                    index = 0 if action == "Top" else fields.get("index", len(order))
+                    index = fields.get("index", len(order))
                     # Translate a drop on one board into the shared factory queue.
                     if "project_index" in fields:
                         slots = [
