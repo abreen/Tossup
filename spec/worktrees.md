@@ -6,14 +6,32 @@ six characters. New worktrees are created beside the main checkout.
 A worktree is kept after its task is [merged](merging.md), and the project's
 next task can reuse it. It is reused only if it is clean, still at the reviewed
 commit, holds no [claims](file-claims.md), has no reservation, and no app has
-it open. Otherwise a new one is created.
+it open. Otherwise a new one is created. Nobody can claim files in it while it is
+being reused.
+
+## Clean
+
+A worktree is clean when it has no uncommitted or untracked files, including in
+submodules. The user's Git settings do not change this. A file that Git was told
+to stop checking, with `assume-unchanged` or `skip-worktree`, must match its last
+commit. If it does not, Tossup refuses and names it. Files left out by a sparse
+checkout are fine.
 
 ## Discard
 
 Discarding a task removes it and its worktree. The branch and its commits
-stay. It is refused while there are uncommitted files, a reservation, or an app
-with the worktree open.
+stay, and its [history](task-history.md) is deleted. It is refused while the
+worktree is not [clean](#clean), has a reservation, or is open in an app.
 
 Ignored files, such as build output, are listed first. An ignored folder is
 listed by name, without its files. They are deleted only after that same list is
 confirmed.
+
+An interrupted Discard can be repeated. If Tossup itself stopped partway,
+[recover](recovery.md) the worktree first. If some files could not be deleted,
+the operator deletes the rest of the folder before repeating it. Once the folder
+is gone, the task is removed only if its branch still exists and Git has not moved
+the worktree.
+
+If Tossup stops while starting a task, stopping that task records the worktree
+that was made for it, so it can be resumed or discarded.

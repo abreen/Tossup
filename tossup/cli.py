@@ -330,7 +330,14 @@ def main():
             )
         elif command == "status":
             print(json.dumps(c.status(), indent=2))
-        elif command in {"register", "archive", "restore", "staged", "projects"}:
+        elif command in {
+            "register",
+            "archive",
+            "restore",
+            "staged",
+            "projects",
+            "unclaim",
+        }:
             from .projects import Projects
 
             p = Projects(c)
@@ -340,6 +347,8 @@ def main():
                 print(json.dumps(p.list()))
             elif command == "staged":
                 p.assets(Path.cwd(), "staged")
+            elif command == "unclaim":
+                p.unclaim(*args)
             else:
                 p.archive(args[0], command == "archive")
         elif command == "hook":
@@ -355,7 +364,7 @@ def main():
             server(c, key, root).run()
         else:
             raise Refused(
-                "Commands: desktop, check, status, preview, projects, register, archive, restore, staged, mcp, hook"
+                "Commands: desktop, check, status, preview, projects, register, archive, restore, staged, unclaim, mcp, hook"
             )
     except Exception as error:
         print(f"Tossup refused: {error}", file=sys.stderr)

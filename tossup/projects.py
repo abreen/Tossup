@@ -53,6 +53,42 @@ def trees(root):
     ]
 
 
+def clean(tree):
+    """Whether a worktree has no open edits, whatever the user's Git settings leave out."""
+    if git(
+        tree,
+        "-c",
+        "core.fsmonitor=false",
+        "status",
+        "--porcelain",
+        "--ignore-submodules=none",
+        "--untracked-files=all",
+    ):
+        return False
+    if hidden := hidden_edits(tree):
+        raise Refused(
+            f"Git is set to ignore changes to {', '.join(hidden)}. Clear their assume-unchanged or skip-worktree flag with git update-index, then commit or undo the edits"
+        )
+    return True
+
+
+def hidden_edits(tree):
+    """Files that status skips because of an index flag, and that differ from the index.
+    Sparse checkouts flag the files they leave out. Those are absent, not edited."""
+    flagged, current = {}, {}
+    for line in git(tree, "ls-files", "-v", "--stage", "-z").split("\0"):
+        if line and (line[0] == "S" or line[0].islower()):
+            info, name = line.split("\t", 1)
+            if os.path.lexists(Path(tree) / name):
+                flagged[name] = info.split()[2]
+    names = [n for n in flagged if (Path(tree) / n).is_file()]
+    for start in range(0, len(names), 50):  # Windows limits a command's length.
+        batch = names[start : start + 50]
+        hashes = git(tree, "hash-object", "--", *batch).split("\n")
+        current.update(zip(batch, hashes))
+    return [n for n, blob in flagged.items() if current.get(n) != blob]
+
+
 class Projects:
     def __init__(self, c):
         self.c = c
@@ -204,6 +240,33 @@ class Projects:
                     db, project, root, action, files, identities, changes, tracked
                 )
 
+    def unclaim(self, name, file):
+        """Operator only, after inspecting the worktree. Verified claims end by themselves."""
+        p = next((p for p in self.list() if p["name"] == name), None)
+        if not p:
+            raise Refused("Unknown project")
+        file = file.replace("\\", "/")
+        with self.lock():
+            checkouts = trees(p["root"])
+            with self.c.transaction() as db:
+                row = db.execute(
+                    "SELECT owner,generation FROM assets WHERE project=? AND file=?",
+                    (name, file),
+                ).fetchone()
+                if not row:
+                    raise Refused(f"No claim on {file}")
+                if row["generation"] in [
+                    generation(t)
+                    for t in (*checkouts, Path(row["owner"]))
+                    if t.exists()
+                ]:
+                    raise Refused(
+                        f"This claim is verified. Release it from its worktree: {row['owner']}"
+                    )
+                db.execute(
+                    "DELETE FROM assets WHERE project=? AND file=?", (name, file)
+                )
+
     @contextmanager
     def lock(self):
         db = sqlite3.connect(str(self.c.database) + ".assets", timeout=600)
@@ -241,7 +304,7 @@ class Projects:
                 continue
             if row["generation"] != identities[tree]:
                 raise Refused(
-                    f"Asset owner changed or is unverified: {tree}. Reconcile the claim before continuing"
+                    f"Asset owner changed or is unverified: {tree}. Ask the operator to inspect that worktree, then run: tossup unclaim \"{project}\" \"{row['file']}\""
                 )
             key = (project, row["file"])
             if row["file"].lower() in changes[tree]:
@@ -260,6 +323,12 @@ class Projects:
                 for r in db.execute("SELECT * FROM assets WHERE project=?", (project,))
             }
 
+        # Checked here, so a claim is either seen by a reuse or Discard, or refused.
+        if action == "claim" and any(
+            Path(r[0]) == root
+            for r in db.execute("SELECT root FROM requests WHERE phase='switching'")
+        ):
+            raise Refused("This worktree is being reused or discarded")
         held = claims()
         for file in files:
             owner = held.get(file.lower())

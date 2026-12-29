@@ -183,7 +183,7 @@ Workers run the client's own command-line app with your sign-in, so their work c
 - Only you can queue a task. Agents can add drafts to the Backlog.
 - Workers edit, commit and use shared apps without asking. They ask on the board for anything their client declines.
 - **Merge** fast-forwards the main checkout to the commit you reviewed. If the branches have diverged, send the task back.
-- **Discard** removes the worktree and keeps the branch. It refuses uncommitted files and asks before deleting ignored ones.
+- **Discard** removes the worktree and the task with its history, and keeps the branch. It refuses uncommitted files and asks before deleting ignored ones.
 
 On the board, drag cards to order them. On a touch screen, press and hold first. With the keyboard, use Alt and an arrow key. The board is only reachable from this computer. Its key changes each time Tossup starts, so open it from the tray.
 

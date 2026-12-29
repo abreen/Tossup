@@ -23,8 +23,13 @@ Backlog. The queue is one order for all projects, and a board shows its own
 project's part of it.
 
 A task can be edited or moved only in Backlog and Ready. Changes based on an
-outdated stage are refused. Titles are limited to 200 characters and
-descriptions to 20,000.
+outdated stage are refused, and so is an edit when someone else has changed the
+title or description since it was opened. A task cannot be queued while its
+project is [archived](projects.md#archiving). Titles are limited to 200
+characters and descriptions to 20,000.
+
+A task is submitted for Review only from a [clean](worktrees.md#clean) worktree on
+its own branch. Otherwise it is Stuck, with the reason in its history.
 
 A task without a worktree can be deleted. One with a worktree is
 [discarded](worktrees.md#discard).

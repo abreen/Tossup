@@ -5,6 +5,10 @@ A worker can attach files from its worktree to a note. Images (`.jpg`, `.jpeg`,
 are accepted. They are copied to `attachments` in the [profile](profile.md), so
 they outlast the worktree. Identical files are stored once.
 
+Deleting or discarding a task permanently deletes its attachments, except those
+another task still uses. A file that is open in an app at that moment is left
+behind.
+
 Opening an attachment on the [task page](task-page.md) uses the default Windows
 app.
 
