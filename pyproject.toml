@@ -8,7 +8,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = ["mcp>=1.20,<2", "psutil>=6", "pystray>=0.19", "starlette>=0.37", "uvicorn>=0.30", "pillow>=10"]
 license = "MIT AND OFL-1.1"
-license-files = ["LICENSE", "web/fonts/*-OFL.txt"]
+license-files = ["LICENSE", "web/THIRD-PARTY.txt", "web/fonts/*-OFL.txt"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "playwright>=1.40"]

@@ -54,9 +54,11 @@ Drag a task to the queue. An agent does it in its own Git worktree. Read its rep
 
 ## Install
 
-With Python 3.12 or later and Git, from this folder:
+With Python 3.12 or later and Git:
 
 ```powershell
+git clone https://github.com/abreen/Tossup.git
+cd Tossup
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
@@ -64,4 +66,4 @@ Then [share Blender](SETUP.md#share-blender) or [another app](SETUP.md#other-app
 
 [Setup](SETUP.md) · [Known issues](KNOWN_ISSUES.md) · [Integrations](INTEGRATIONS.md) · [Design](ARCHITECTURE.md) · [Spec](spec)
 
-MIT licensed. The board includes OverType (MIT) and fonts under the [SIL Open Font License](web/fonts).
+MIT licensed. The board includes [OverType](web/THIRD-PARTY.txt) (MIT) and fonts under the [SIL Open Font License](web/fonts).

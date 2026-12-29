@@ -4,9 +4,11 @@
 
 ## Install
 
-You need Windows, Python 3.12 or later, and Git. From this folder:
+You need Windows, Python 3.12 or later, and Git.
 
 ```powershell
+git clone https://github.com/abreen/Tossup.git
+cd Tossup
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
