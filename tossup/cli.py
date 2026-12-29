@@ -240,13 +240,20 @@ def codex_ended(log, call):
 
 
 def claude_ended(log, task):
-    """A stopped task never completes, because its server may still be working."""
-    done = f"<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>"
+    """A task ends when it completes or the server answers with an error. After it is stopped,
+    or fails because Claude gave up on the server, the app may still be working."""
+    start = f"<task-notification>\n<task-id>{task}</task-id>\n<status>"
     for record in log_records(log, "queue-operation", task):
         match record:
             case {"type": "queue-operation", "operation": "enqueue", "content": str(said)}:
-                if said.startswith(done):
+                if said.startswith(start + "completed</status>"):
                     return True
+                if said.startswith(start + "failed</status>"):
+                    error = re.search(
+                        r"<result>\nTask failed: (.+)\n</result>", said, re.DOTALL
+                    )
+                    if error and not gave_up(dict(error=error[1])):
+                        return True
     return False
 
 

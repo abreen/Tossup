@@ -33,12 +33,14 @@ result in the client's own session log:
   proves nothing
 - **Claude Code** calls that moved to the background. Claude does this after two
   minutes, or when a message arrives, and reports the call as finished at once.
-  The log must show that the task completed
+  The log must show that the task completed, or failed with an error from the
+  server. A timeout or a lost connection proves nothing
 
 Tossup looks when the agent next calls Tossup, when a turn or subagent ends,
 when a later turn uses an app, and when the session ends. Until then the call
 stays open, and a background call shows as waiting in Status. A background task
-that is stopped never completes, so it needs [Recover](recovery.md).
+that is stopped, or whose outcome Claude does not know, needs
+[Recover](recovery.md).
 
 These logs are private formats, tested with Claude Code 2.1.334 and Codex
 0.179. A log that is missing or has changed proves nothing. A client update can

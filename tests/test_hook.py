@@ -135,9 +135,14 @@ FAILED = dict(
 REJECTED = dict(status="failed", error=dict(message="user rejected MCP tool call"))
 
 
-def claude_log(task, status="completed", operation="enqueue", kind="queue-operation"):
+def claude_log(
+    task, status="completed", operation="enqueue", kind="queue-operation", result=None
+):
     """A line that Claude Code 2.1.334 wrote when a call in the background ended."""
-    text = f"<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n<summary>MCP task {task} (app/edit) {status}.</summary>\n</task-notification>"
+    text = f"<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n<summary>MCP task {task} (app/edit) {status}.</summary>\n"
+    if result:
+        text += f"<result>\n{result}\n</result>\n"
+    text += "</task-notification>"
     record = dict(type=kind, operation=operation, sessionId="s", content=text)
     return json.dumps(dict(record, timestamp="2026-12-29T03:52:11.172Z")) + "\n"
 
@@ -233,6 +238,48 @@ def test_claude_call_in_the_background(tmp_path):
         file.write(claude_log("kfx5w34pj"))
     send("Stop", "notified")
     c.release("s")
+
+
+@pytest.mark.parametrize(
+    "status, result, over",
+    [
+        (
+            "failed",
+            "Task failed: Parameter error: Unable to import JSON value into property script Unable to import JSON string into CodeBlock property script.",
+            True,
+        ),
+        (
+            "failed",
+            'Task failed: RuntimeError: line 6: KeyError: "no F"\nTraceback (script frames only):\n  File "&lt;script&gt;", line 6',
+            True,
+        ),
+        (
+            "failed",
+            'Task failed: MCP server "app" tool "edit" sent no response or progress for 1800s; aborting.',
+            False,
+        ),
+        (
+            "failed",
+            'Task failed: MCP server "app" connection closed before the tool call was answered. The tool may have run: check whether it did before running it again.',
+            False,
+        ),
+        ("failed", "Task failed: MCP error -32000: Connection closed", False),
+        ("failed", "Something new", False),
+        ("failed", None, False),
+        (
+            "stopped",
+            "Task outcome unknown: the server rejected this task's id (error -32602), which normally means it no longer knows the task.",
+            False,
+        ),
+    ],
+)
+def test_background_call_that_did_not_complete(tmp_path, status, result, over):
+    """An error from the server ends the call. Losing track of the server does not."""
+    log = tmp_path / "session.jsonl"
+    log.write_text(claude_log("other", status, result=result))
+    assert not cli.claude_ended(log, "a1")
+    log.write_text(claude_log("a1", status, result=result))
+    assert cli.claude_ended(log, "a1") == over
 
 
 @pytest.mark.parametrize(
