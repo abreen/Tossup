@@ -18,7 +18,10 @@ For example, say you're making an open source game. Claude Code is modeling a tr
 
 ## See who has what
 
-![The tray menu lists projects, who has each app and who is waiting](docs/tray.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/tray-dark.png">
+  <img src="docs/tray.png" alt="The tray menu lists projects, who has each app and who is waiting">
+</picture>
 
 One owner at a time. Everyone else waits in line. No handoff while a call is unfinished.
 
