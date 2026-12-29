@@ -6,8 +6,8 @@ Tossup and to the servers in [settings](settings.md#sharing-apps) are checked.
 | Event | Effect |
 | --- | --- |
 | Before a tool call | Allows or refuses a [native call](native-calls.md), or records who is calling Tossup |
-| After a tool call | Marks the call as finished |
-| End of a turn or subagent | Settles that turn's calls |
+| After a tool call | Marks the call as finished, unless it moved to the background |
+| End of a turn or subagent | Settles that turn's calls, where [that proves they ended](native-calls.md#calls-that-never-report-an-end) |
 | End of a session | [Releases](sessions.md#ending) its reservation |
 
 If Tossup refuses a call or cannot check it, the agent is told why and the call

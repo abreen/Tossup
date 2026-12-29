@@ -170,7 +170,7 @@ def antigravity(servers, event):
         session_id=session,
         agent_id="" if agent == session else agent,
         turn_id="current",
-        caller="antigravity:" + agent,
+        caller=agent,
     )
     if kind == "PreInvocation":
         return None if event["invocationNum"] else dict(sent, hook_event_name="NewTurn")
@@ -201,6 +201,69 @@ def antigravity(servers, event):
     )
 
 
+def log_records(path, *names):
+    """Records in a client's session log that mention these names. The format is private and
+    the log quotes untrusted output, so callers match whole fields and expect the unfamiliar."""
+    try:
+        with open(path, "rb") as file:
+            for line in file:
+                if all(name.encode() in line for name in names):
+                    try:
+                        yield json.loads(line)
+                    except ValueError:  # Perhaps still being written
+                        pass
+    except (OSError, ValueError):
+        pass
+
+
+def codex_ended(log, call):
+    """A result means that the server answered, and a call the user rejected never ran. After
+    any other error, such as a timeout, the app may still be working."""
+    for record in log_records(log, "McpToolCall", call):
+        match record:
+            case {
+                "type": "event_msg",
+                "payload": {
+                    "type": "item_completed",
+                    "item": {"type": "McpToolCall", "id": found, **item},
+                },
+            } if found == call:
+                match item:
+                    case {"result": {"content": _}}:
+                        return True
+                    case {"error": {"message": "user rejected MCP tool call"}}:
+                        return True
+    return False
+
+
+def claude_ended(log, task):
+    """A stopped task never completes, because its server may still be working."""
+    done = f"<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>"
+    for record in log_records(log, "queue-operation", task):
+        match record:
+            case {"type": "queue-operation", "operation": "enqueue", "content": str(said)}:
+                if said.startswith(done):
+                    return True
+    return False
+
+
+def ended(log, proof):
+    client, _, name = proof.partition(":")
+    return dict(codex=codex_ended, claude=claude_ended)[client](log, name)
+
+
+def background_task(event):
+    """The ID of the task if Claude moved this call to the background. It reports such a call
+    at once, while the app keeps working."""
+    response = event.get("tool_response")
+    for block in response if isinstance(response, list) else [response]:
+        text = block.get("text") if isinstance(block, dict) else block
+        if isinstance(text, str) and (
+            found := re.search(r'background as task "?([\w-]+)', text)
+        ):
+            return found[1]
+
+
 def hook(c, event, key=None, sent=None):
     """Clients started without a session key are identified by their own session. `sent` is
     when this report began."""
@@ -218,30 +281,37 @@ def hook(c, event, key=None, sent=None):
             raise Refused(f"The client's hook event has no {field}")
     session = key or event["session_id"]
     client = "codex" if "turn_id" in event else "claude"
+    if event.get("caller"):
+        client = "antigravity"
     if kind == "PreToolUse":
         check_servers(c.servers, client)
-    name = event.get("tool_name", "")
+    name = event.get("tool_name") or ""
     agent = event.get("agent_id") or ""
-    # Claude and Codex name the turn differently. An interrupted call sends no event, so only
-    # its own turn can prove that it returned. A later turn leaves it for the operator.
+    # Claude and Codex name the turn differently. An interrupted call sends no event, so a
+    # later turn proves nothing about it and leaves it for the operator.
     turn = event.get("prompt_id") or event.get("turn_id") or ""
     if kind == "NewTurn":
         c.interrupted(session, agent, "", sent=sent)
         return
+    ours = name.startswith("mcp__tossup__")
+    if kind in ("PreToolUse", "Stop", "SubagentStop"):
+        # A native call only needs to know about earlier turns.
+        c.prove(session, ended, turn if name and not ours else None)
     if turn and kind in ("PreToolUse", "Stop", "SubagentStop"):
         c.interrupted(session, agent, turn, sent=sent)
     if kind in ("Stop", "SubagentStop"):
-        # A finished turn has every result of its own calls.
-        if agent or kind == "Stop":
+        # A finished turn has every result of its own calls, except those that need proof.
+        if turn and (agent or kind == "Stop"):
             c.settle(session, agent, turn, sent)
+            c.interrupted(session, agent, "", sent=sent)
         return
-    if name.startswith("mcp__tossup__"):
-        # Clients run these calls one at a time, so this agent's earlier ones have returned.
-        # A denied call, and every failed Codex call, sends no event of its own.
+    if ours:
+        # Claude and Antigravity run these calls one at a time, so this agent's earlier ones
+        # have returned. A denied call sends no event of its own.
         if kind == "PreToolUse" and name != "mcp__tossup__approve":
             c.settle(session, agent, turn, sent)
         if not key and kind == "PreToolUse":
-            caller = event.get("caller") or f"{client}:{event['tool_use_id']}"
+            caller = f"{client}:{event.get('caller') or event['tool_use_id']}"
             root = str(checkout(event["cwd"]))
             with c.transaction() as db:
                 if db.execute(
@@ -278,10 +348,24 @@ def hook(c, event, key=None, sent=None):
                     raise Refused(
                         "This client sent no turn ID. Send a message in this session and try again, or update the client"
                     )
-                c.begin(session, server, call, checkout(event["cwd"]), agent, turn)
+                log = event.get("transcript_path")
+                c.begin(
+                    session,
+                    server,
+                    call,
+                    checkout(event["cwd"]),
+                    agent,
+                    turn,
+                    log=log if isinstance(log, str) else "",
+                    # A Codex script can go on, and end its turn, while its call still runs.
+                    # Codex also sends no event for a failed call.
+                    proof=f"codex:{call}" if client == "codex" else "",
+                )
             case "PostToolUseFailure" if event.get("is_interrupt"):
                 # The application may still be working.
                 c.interrupted(session, agent, None, call, sent)
+            case _ if client == "claude" and (task := background_task(event)):
+                c.outlast(session, server, call, f"claude:{task}", sent)
             case _:
                 # Claude sends its latest prompt, which changes while a subagent's call runs.
                 own = event.get("turn_id")
@@ -467,7 +551,9 @@ def answer(home=None, client="", *_):
                 hook(load(home), known, key, sent)
         elif event.get("hook_event_name") == "SessionEnd":
             if not key:
-                end_session(home, load(home), event["session_id"])
+                c = load(home)
+                c.prove(event["session_id"], ended)
+                end_session(home, c, event["session_id"])
         else:
             hook(load(home), event, key, sent)
     except Exception as error:
