@@ -119,14 +119,155 @@ def test_session_without_wrapper(project):
     native("two", root)
 
 
+def codex_log(call, **item):
+    """A line that Codex 0.179 wrote, with the given call and outcome."""
+    item = dict(type="McpToolCall", id=call, server="app", tool="edit", **item)
+    item["duration"] = {"secs": 0, "nanos": 1755300}
+    payload = dict(type="item_completed", thread_id="s", turn_id="t", item=item)
+    record = dict(timestamp="2026-12-29T03:48:08.302Z", ordinal=22, type="event_msg")
+    return json.dumps(dict(record, payload=payload)) + "\n"
+
+
+FAILED = dict(
+    status="failed",
+    result=dict(content=[dict(type="text", text="no F")], isError=True),
+)
+REJECTED = dict(status="failed", error=dict(message="user rejected MCP tool call"))
+
+
+def claude_log(task, status="completed", operation="enqueue", kind="queue-operation"):
+    """A line that Claude Code 2.1.334 wrote when a call in the background ended."""
+    text = f"<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n<summary>MCP task {task} (app/edit) {status}.</summary>\n</task-notification>"
+    record = dict(type=kind, operation=operation, sessionId="s", content=text)
+    return json.dumps(dict(record, timestamp="2026-12-29T03:52:11.172Z")) + "\n"
+
+
+def moved(task):
+    text = f'MCP tool "app/edit" is still running after 120s. It was moved to the background as task {task} and keeps running; you\'ll receive a notification with the result when it completes.'
+    return [dict(type="text", text=text)]
+
+
+def test_codex_call_needs_its_result(tmp_path):
+    """A Codex script can end its turn, or call Tossup, while its app call still runs. A
+    failed call sends no event."""
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    log = tmp_path / "rollout.jsonl"
+    c.acquire("s", tmp_path, {"device": ""})
+
+    def send(kind, turn="t", **more):
+        path = str(log)
+        hook(c, tool_event(tmp_path, kind, turn_id=turn, transcript_path=path, **more))
+
+    def settle(line=""):
+        with log.open("a") as file:
+            file.write(line)
+        send("PreToolUse", tool="tossup__status", call="next")
+        return not c.status()[0]["active"]
+
+    send("PreToolUse", call="exec-1")
+    assert not settle()  # No log yet
+    unproven = [
+        codex_log("exec-1", status="failed", error=dict(message="timed out")),
+        codex_log("exec-1", status="failed", result=None),
+        codex_log("exec-12", **FAILED),
+        codex_log("exec-2", status="completed", result=codex_log("exec-1", **FAILED)),
+        json.dumps(dict(type="event_msg", payload=codex_log("exec-1", **FAILED))) + "\n",
+        '["McpToolCall", "exec-1"]\n',
+        codex_log("exec-1", **FAILED)[:-20] + "\n",
+    ]
+    assert not settle("".join(unproven))
+    c.settle("s")  # A worker's normal exit proves no more.
+    assert c.status()[0]["active"] == 1
+    send("Stop")
+    assert "Recover" in c.status()[0]["reason"]
+    with pytest.raises(Refused, match="Outstanding"):
+        c.release("s")
+    # The record can come late, and a later turn can find it.
+    with log.open("a") as file:
+        file.write(codex_log("exec-1", **FAILED))
+    send("PreToolUse", "later", call="exec-3")
+    assert c.status()[0]["active"] == 1 and not c.status()[0]["reason"]
+    assert settle(codex_log("exec-3", **REJECTED))
+    send("PreToolUse", call="exec-4")
+    send("PostToolUse", call="exec-4")
+    c.release("s")
+
+
+def test_claude_call_in_the_background(tmp_path):
+    """Claude reports a long call as finished when it moves it to the background."""
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    log = tmp_path / "session.jsonl"
+    c.acquire("s", tmp_path, {"device": ""})
+
+    def send(kind, turn="t", **more):
+        path = str(log)
+        more.update(prompt_id=turn, transcript_path=path)
+        hook(c, tool_event(tmp_path, kind, **more))
+
+    def waiting():
+        [row] = c.status()
+        return row["active"] == 1 and "background" in row["reason"]
+
+    send("PreToolUse")
+    send("PostToolUse", tool_response=moved("kfx5w34pj"))
+    assert waiting()
+    send("PreToolUse", tool="tossup__status", call="2")
+    send("Stop")
+    send("PreToolUse", "next", call="3")
+    assert "background" in c.status()[0]["reason"]
+    send("PostToolUse", "next", call="3", tool_response='{"result":"done"}')
+    assert waiting()
+    log.write_text(
+        claude_log("other")
+        + claude_log("kfx5w34pj", "killed")
+        + claude_log("kfx5w34pj", kind="user")
+        + claude_log("kfx5w34pj", operation="remove")
+        + json.dumps(dict(type="queue-operation", content=claude_log("kfx5w34pj")))
+        + "\n"
+    )
+    send("Stop", "next")
+    assert waiting()
+    with pytest.raises(Refused, match="Outstanding"):
+        c.release("s")
+    with log.open("a") as file:
+        file.write(claude_log("kfx5w34pj"))
+    send("Stop", "notified")
+    c.release("s")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'MCP tool "app/edit" was moved to the background as task a1 so that a message that arrived while it was running can reach you',
+        'MCP tool "app/edit" started server-side task 9. It was moved to the background as task a1 and keeps running on the server',
+        'MCP tool "app/edit" started server-side task 9, running in the background as task a1. The server\'s own note follows',
+    ],
+)
+def test_other_moves_to_the_background(text):
+    """Claude Code 2.1.334 has these messages too."""
+    assert cli.background_task(dict(tool_response=[dict(text=text)])) == "a1"
+    assert not cli.background_task(dict(tool_response='{"result":"done"}'))
+    assert not cli.background_task({})
+
+
+@pytest.mark.parametrize("log", [None, "", "missing.jsonl", ".", "\0", 5])
+def test_unreadable_log_proves_nothing(tmp_path, log):
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c.acquire("s", tmp_path, {"device": ""})
+    event = tool_event(tmp_path, turn_id="t", transcript_path=log)
+    hook(c, event)
+    hook(c, dict(event, hook_event_name="Stop"))
+    assert c.status()[0]["active"] == 1
+
+
 def test_calls_without_completion(tmp_path):
-    """A denied call and a failed Codex call end without an event."""
+    """A denied Claude call ends without an event."""
     c = Coordinator(tmp_path / "db", {"app": "device"})
     c.acquire("s", tmp_path, {"device": ""})
 
     def event(name, tool="app__edit", call="", **extra):
         e = dict(session_id="s", tool_use_id=call, cwd=str(tmp_path), **extra)
-        e["turn_id"] = "turn"
+        e["prompt_id"] = "turn"
         hook(c, dict(e, tool_name="mcp__" + tool, hook_event_name=name))
 
     def active():
@@ -153,9 +294,12 @@ def test_interrupted_call_needs_recovery(tmp_path, field, reported):
     """Neither client reports an interrupted call. The next turn has a new ID."""
     c = Coordinator(tmp_path / "db", {"app": "device"})
     c.acquire("s", tmp_path, {"device": ""})
+    log = tmp_path / "log"  # Codex settles a denied call only by its record.
+    log.write_text(codex_log("denied", **REJECTED))
 
     def event(name, turn, tool="app__edit", call="", **extra):
         e = dict(session_id="s", tool_use_id=call, cwd=str(tmp_path), **extra)
+        e["transcript_path"] = str(log)
         hook(
             c, dict(e, tool_name="mcp__" + tool, hook_event_name=name, **{field: turn})
         )
@@ -452,13 +596,14 @@ def tool_event(folder, kind="PreToolUse", tool="app__edit", call="1", **more):
 def test_late_report_spares_a_newer_call(tmp_path, kind):
     """A call after Recover can have the ID or the turn of the one it replaced."""
     c = Coordinator(tmp_path / "db", {"app": "device"})
+    field = "turn_id" if kind == "PostToolUse" else "prompt_id"
 
     def start(turn):
         c.acquire("s", tmp_path, {"device": ""})
-        hook(c, tool_event(tmp_path, turn_id=turn))
+        hook(c, tool_event(tmp_path, **{field: turn}))
 
     start("first")
-    late = tool_event(tmp_path, kind, turn_id="first")
+    late = tool_event(tmp_path, kind, **{field: "first"})
     began = time.time()
     time.sleep(0.05)
     c.reconcile("s", c.status(tickets=True)[0]["ticket"])

@@ -1,7 +1,9 @@
 # Recovery
 
 Some outcomes cannot be known, such as an [interrupted
-call](native-calls.md#interrupted-calls) or an app that stopped answering. The
+call](native-calls.md#interrupted-calls), a call whose end the client's [session
+log](native-calls.md#session-logs) does not show, or an app that stopped
+answering. The
 app then stays reserved until the operator has looked at it.
 
 **Recover**, in the [tray](tray.md), removes the reservation and the records of

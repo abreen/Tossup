@@ -12,14 +12,39 @@ Any tool on the server is allowed, including ones Tossup has never seen.
 
 ## Calls that never report an end
 
-Clients report nothing for some denied or failed calls. These are settled when
-the same agent, in the same turn, does either of these:
+Clients report nothing for some denied or failed calls. In Claude Code and
+Antigravity, these are settled when the same agent, in the same turn, does
+either of these:
 
 - Makes another call to Tossup, because clients run those in order
 - Finishes the turn
 
 This never settles an interrupted call, or one that started after the report
-did.
+did. It proves nothing in Codex, where a script can go on, and even end its
+turn, while its call still runs.
+
+## Session logs
+
+Where the client's reports cannot prove that a call ended, Tossup looks for its
+result in the client's own session log:
+
+- **Codex** calls that it never reported. The log must show that the server
+  answered, even with an error, or that the user rejected the call. A timeout
+  proves nothing
+- **Claude Code** calls that moved to the background. Claude does this after two
+  minutes, or when a message arrives, and reports the call as finished at once.
+  The log must show that the task completed
+
+Tossup looks when the agent next calls Tossup, when a turn or subagent ends,
+when a later turn uses an app, and when the session ends. Until then the call
+stays open, and a background call shows as waiting in Status. A background task
+that is stopped never completes, so it needs [Recover](recovery.md).
+
+These logs are private formats, tested with Claude Code 2.1.334 and Codex
+0.179. A log that is missing or has changed proves nothing. A client update can
+therefore cause more recoveries, but not hand an app over early. The exception
+is the message Claude sends when it moves a call to the background. If its
+wording changes, Tossup takes the call as finished.
 
 ## Reused IDs
 
@@ -31,9 +56,9 @@ latest prompt, so there Tossup compares when the report and the call began.
 ## Interrupted calls
 
 Stopping a turn, or closing the client, does not prove that the app stopped
-working. A call left open by an earlier turn is marked as interrupted. It stays
-open until the client reports its end or the operator uses
-[Recover](recovery.md). Rejecting a call in a way that stops the turn looks the
+working. A call left open by an earlier turn, or by a Codex turn that ended, is
+marked as interrupted. It stays open until the client reports or logs its end,
+or the operator uses [Recover](recovery.md). Rejecting a call in a way that stops the turn looks the
 same.
 
 This depends on the turn ID that clients send. A call without one is refused.

@@ -38,6 +38,10 @@ class Coordinator:
                 ("ticket", "TEXT"),
                 ("interrupted", "INTEGER DEFAULT 0"),
                 ("began", "REAL DEFAULT 0"),
+                # Where the client logs the end of this call, and under what name. Without a
+                # name, the order of its client's reports is proof enough.
+                ("log", "TEXT DEFAULT ''"),
+                ("proof", "TEXT DEFAULT ''"),
             ):
                 if name not in present:
                     db.execute(f"ALTER TABLE calls ADD COLUMN {name} {kind}")
@@ -68,7 +72,9 @@ class Coordinator:
                     "SELECT "
                     + ("ticket," if tickets else "")
                     + "session,root,targets,phase, CASE WHEN EXISTS(SELECT 1 FROM calls c WHERE c.session=requests.session AND c.interrupted)"
-                    + " THEN 'Interrupted call. The operator must check the application and use Recover' ELSE reason END AS reason, (SELECT count(*) FROM calls c WHERE c.session=requests.session) AS active FROM requests ORDER BY rowid"
+                    + " THEN 'Interrupted call. The operator must check the application and use Recover'"
+                    + " WHEN EXISTS(SELECT 1 FROM calls c WHERE c.session=requests.session AND c.proof!='' AND c.turn='')"
+                    + " THEN 'Waiting for a call in the background. If it was stopped, the operator must check the application and use Recover' ELSE reason END AS reason, (SELECT count(*) FROM calls c WHERE c.session=requests.session) AS active FROM requests ORDER BY rowid"
                 )
             ]
 
@@ -206,7 +212,9 @@ class Coordinator:
             raise Refused("Acquire this resource in this session first")
         return Path(row["root"]), json.loads(row["targets"]), row["ticket"]
 
-    def begin(self, session, server, call, root, agent="", turn=""):
+    def begin(
+        self, session, server, call, root, agent="", turn="", *, log="", proof=""
+    ):
         own = uuid.uuid4().hex
         with self.transaction() as db:
             path, targets, ticket = self.owner(db, session)
@@ -228,9 +236,11 @@ class Coordinator:
             with self.transaction() as db:
                 if self.owner(db, session)[2] != ticket:
                     raise Refused("Reservation changed during operation")
-                # The call can start only now, so no earlier report can be about it.
+                # The call can start only now. No earlier report can be about it, and until now
+                # its end needed no proof.
                 if not db.execute(
-                    "UPDATE calls SET began=? WHERE ticket=?", (time.time(), own)
+                    "UPDATE calls SET began=?,log=?,proof=? WHERE ticket=?",
+                    (time.time(), log, proof, own),
                 ).rowcount:
                     raise Refused("The call was settled during its check. Try again")
         except Exception:  # The client has not run this call.
@@ -252,12 +262,33 @@ class Coordinator:
 
     def settle(self, session, agent=None, turn=None, sent=None):
         """Forget calls their client is known to have returned from. A turn proves nothing
-        about calls recorded without one."""
+        about calls recorded without one, nor about those whose end needs proof."""
         with self.transaction() as db:
             db.execute(
-                "DELETE FROM calls WHERE session=? AND NOT interrupted AND agent=ifnull(?,agent) AND (? IS NULL OR turn=nullif(?,'')) AND began<=ifnull(?,began)",
+                "DELETE FROM calls WHERE session=? AND NOT interrupted AND proof='' AND agent=ifnull(?,agent) AND (? IS NULL OR turn=nullif(?,'')) AND began<=ifnull(?,began)",
                 (session, agent, turn, turn, sent),
             )
+
+    def outlast(self, session, server, call, proof, sent=None):
+        """Keep a call that runs on after its report. It no longer belongs to a turn."""
+        with self.transaction() as db:
+            if not db.execute(
+                "UPDATE calls SET turn='',interrupted=0,proof=? WHERE session=? AND id=? AND server=? AND began<=ifnull(?,began)",
+                (proof, session, call, server, sent),
+            ).rowcount:
+                raise Refused("Unknown call")
+
+    def prove(self, session, ended, turn=None):
+        """Forget calls whose end their client logged, except those of the given turn."""
+        with self.transaction() as db:
+            calls = db.execute(
+                "SELECT ticket,log,proof FROM calls WHERE session=? AND proof!='' AND (? IS NULL OR turn!=?)",
+                (session, turn, turn),
+            ).fetchall()
+        proven = [(r["ticket"],) for r in calls if ended(r["log"], r["proof"])]
+        if proven:
+            with self.transaction() as db:
+                db.executemany("DELETE FROM calls WHERE ticket=?", proven)
 
     def interrupted(self, session, agent, turn, call=None, sent=None):
         """Mark one call, or those this agent left open before the given turn. Only completion
@@ -271,7 +302,7 @@ class Coordinator:
     def idle(self, db, session):
         if db.execute("SELECT 1 FROM calls WHERE session=?", (session,)).fetchone():
             raise Refused(
-                "Outstanding operation. If it was interrupted, ask the operator to check the application and use Recover"
+                "Outstanding operation. Wait for it to end. If it was interrupted or stopped, ask the operator to check the application and use Recover"
             )
 
     @contextmanager
