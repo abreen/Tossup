@@ -1306,3 +1306,31 @@ def test_closed_editors_stop_listening(tossup):
         assert page.evaluate("listening") == 1
         page.keyboard.press("Escape")
         assert page.evaluate("listening") == 0
+
+
+def ask(tossup, task, request, run="run"):
+    tossup.sql("INSERT INTO permissions(run,task,request) VALUES(?,?,?)", run, task, json.dumps(request))
+    return tossup.sql("SELECT max(id) FROM permissions")[0][0]
+
+
+def test_a_codex_change_is_shown_in_full(tossup):
+    task, = tossup.add("Working", "One")
+    ids = {"threadId": "thread", "turnId": "turn", "itemId": "item", "startedAtMs": 1789000000000}
+    diff = "@@ -1 +1 @@\n-**old** <b>text</b>\n+  # new"
+    request = {"method": "item/fileChange/requestApproval", "details": {**ids, "reason": "Needs **write** access", "grantRoot": None},
+               "item": {"changes": [
+                   {"path": "C:\\Work\\_a_.py", "kind": {"type": "update", "move_path": None}, "diff": diff},
+                   {"path": "C:\\Work\\new.txt", "kind": {"type": "add"}, "diff": "hello\n"}]}}
+    ask(tossup, task, request)
+    tossup.sql("INSERT INTO history(task,at,author,body) VALUES(?,?,'operator',?)", task, time.time(), "allow " + json.dumps(request))
+    page = tossup.open(width=390)
+    page.locator("#waiting .card").click()
+    page.locator(".code").first.wait_for()
+    assert page.locator(".request").inner_text() == "Needs **write** access"
+    shown = page.locator(".columns.ask > div:last-child section").evaluate_all("all => all.map(part => [...part.children].map(node => node.textContent))")
+    assert shown == [["Tool", "File Change"], ["Changed file", "C:\\Work\\_a_.py"], ["Changes", diff],
+                     ["New file", "C:\\Work\\new.txt"], ["Contents", "hello\n"]]
+    assert page.locator(".columns.ask b, .columns.ask strong").count() == 0
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    assert page.locator("#log blockquote").evaluate("quote => quote.textContent") == (
+        "Needs **write** access\nFile Change\nChanged file: C:\\Work\\_a_.py\nChanges:\n" + diff + "\nNew file: C:\\Work\\new.txt\nContents:\nhello\n")

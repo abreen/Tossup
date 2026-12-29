@@ -74,6 +74,35 @@ test("structured permissions preserve scope, working directory, and nested value
   expect(explain(permission({ name: "Save", rawInput: { file: "clip.mp4" } })).details).toBe("File: clip.mp4");
 });
 
+test("a Codex request shows its item, how long it lasts, and nothing twice", () => {
+  const ids = { threadId: "hidden", turnId: "hidden", itemId: "hidden", startedAtMs: 1, approvalId: null, availableDecisions: ["accept"] };
+  const command = { command: "npm test", cwd: "C:\\Work" };
+  const item = { ...command, commandActions: [{ type: "unknown", command: "npm test" }], source: "agent", processId: "12", exitCode: null, aggregatedOutput: null };
+  const run = { method: "item/commandExecution/requestApproval", details: { ...ids, ...command, reason: "Needs the network" }, item };
+  const shown = [{ label: "Tool", text: "Command Execution" }, { label: "Command", text: "npm test", code: true }, { label: "Cwd", text: "C:\\Work", code: false }];
+  expect(explain(permission(run))).toMatchObject({ summary: "Needs the network", parts: shown });
+  // Only the item may say what would run. If the two differ, both are shown.
+  expect(explain(permission({ ...run, details: { ...ids, reason: "Needs the network" } })).parts).toEqual(shown);
+  expect(explain(permission({ ...run, item: { ...item, command: "npm publish" } })).parts.map(part => part.text)).toContain("npm publish");
+  expect(explain(permission({ original: run, appeal: "Please" }))).toMatchObject({ insisted: true, parts: shown });
+
+  const grant = explain(permission({ method: "item/permissions/requestApproval", details: { ...ids, cwd: "C:\\Work", permissions: { network: { enabled: true } } }, lasts: "Until this turn ends" }));
+  expect(grant.parts.at(-1)).toEqual({ label: "Lasts", text: "Until this turn ends", code: false });
+  expect(grant.details).toContain("Lasts: Until this turn ends");
+
+  const root = explain(permission({ method: "item/fileChange/requestApproval", details: { ...ids, grantRoot: "C:\\Work" }, lasts: "Until this session ends" }));
+  expect(root.parts.map(part => part.text)).toEqual(["C:\\Work", "Until this session ends"]);
+
+  const changed = (changes: unknown) => explain(permission({ method: "item/fileChange/requestApproval", details: { ...ids, reason: null }, item: { changes } })).parts;
+  expect(changed([{ path: "a", kind: { type: "delete" }, diff: "old" }, { path: "b", kind: { type: "update", move_path: "c" }, diff: "" }])).toEqual([
+    { label: "Deleted file", text: "a" }, { label: "Contents", text: "old", code: true },
+    { label: "Changed file", text: "b" }, { label: "Moved to", text: "c" }, { label: "Changes", text: "(empty)", code: true }]);
+  // Nothing unfamiliar is dropped.
+  expect(changed([{ path: "a", kind: { type: "add" }, diff: "new", mode: "777" }])[0].text).toContain("Mode: 777");
+  // Requests stored before Tossup kept the item.
+  expect(explain(permission({ method: "item/fileChange/requestApproval", details: ids }))).toMatchObject({ summary: "File Change", parts: [] });
+});
+
 test("card text shortens paths without hiding errors or changing the report", () => {
   expect(cardText("Check C:\\work\\app\\test.log and /tmp/demo/out.txt")).toBe("Check test.log and out.txt");
   expect(cardText("Check C:\\My Projects\\Demo\\fog test.log")).toBe("Check fog test.log");

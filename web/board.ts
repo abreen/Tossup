@@ -127,6 +127,23 @@ function humanKey(key: string): string {
 }
 
 type Fields = Record<string, unknown>;
+type Part = { label: string; text: string; code?: boolean };
+
+/** The files a change touches, each with what changes in it. */
+function fileChanges(changes: unknown): Part[] | null {
+  const known = (c: any) => typeof c?.path === "string" && typeof c.diff === "string" &&
+    Object.keys(c).every(key => ["path", "kind", "diff"].includes(key));  // Anything else is shown as it came.
+  if (!Array.isArray(changes) || !changes.length || !changes.every(known)) return null;
+  return changes.flatMap(({ path, kind, diff }) => {
+    const type = kind?.type ?? kind, whole = type === "add" || type === "delete";
+    return [
+      { label: type === "add" ? "New file" : type === "delete" ? "Deleted file" : "Changed file", text: path },
+      ...(kind?.move_path ? [{ label: "Moved to", text: String(kind.move_path) }] : []),
+      { label: whole ? "Contents" : "Changes", text: diff || "(empty)", code: true },
+    ];
+  });
+}
+
 function lines(value: unknown, label = ""): string[] {
   if (value && typeof value === "object") {
     const parts = Object.entries(value);
@@ -137,7 +154,13 @@ function lines(value: unknown, label = ""): string[] {
   return [(label ? label + ": " : "") + (value === "" ? "(empty)" : String(value))];
 }
 
-// Workers send tool/input, method/details, or a native toolCall. Preserve arguments,
+// Codex's IDs, times and answers Tossup never gives, and its own reading of a command that is shown in full.
+const ENVELOPE: Record<string, string[]> = {
+  details: ["threadId", "turnId", "itemId", "approvalId", "startedAtMs", "availableDecisions"],
+  item: ["commandActions", "source", "processId"],
+};
+
+// Workers send tool/input, method/details/item, or a native toolCall. Preserve arguments,
 // including working directory and scope, without showing the transport envelope.
 export function explain(permission: Permission) {
   const request = JSON.parse(permission.request);
@@ -145,10 +168,12 @@ export function explain(permission: Permission) {
   const fields: Fields = {};
   for (const [key, value] of Object.entries(action)) {
     if (["tool", "method", "name", "id", "toolCallId"].includes(key)) continue;
-    if (["input", "details", "args", "rawInput"].includes(key) &&
+    if (["input", "details", "item", "args", "rawInput"].includes(key) &&
         value && typeof value === "object" && !Array.isArray(value)) {
       for (const [k, v] of Object.entries(value)) {
-        if (key === "details" && ["threadId", "turnId", "itemId", "approvalId"].includes(k)) continue;
+        if (ENVELOPE[key]?.includes(k)) continue;
+        // Codex sends null for what does not apply, and its item repeats what the request says.
+        if (key in ENVELOPE && (v === null || JSON.stringify(v) === JSON.stringify(fields[k]))) continue;
         fields[k in fields ? key + "/" + k : k] = v;
       }
     } else fields[key] = value;
@@ -158,12 +183,18 @@ export function explain(permission: Permission) {
   const summaryKey = ["description", "reason", "title", "message"].find(k => typeof fields[k] === "string" && fields[k]);
   const summary = summaryKey ? String(fields[summaryKey]) : tool || "Permission requested";
   if (summaryKey) delete fields[summaryKey];
+  const files = fileChanges(fields.changes);
+  if (files) delete fields.changes;
   const details = Object.entries(fields).flatMap(([key, value]) =>
     lines(value, key === "command" && typeof value === "string" ? "" : humanKey(key)));
-  const parts = Object.entries(fields).map(([key, value]) =>
+  const parts: Part[] = Object.entries(fields).map(([key, value]) =>
     tool === "Bash" && key === "timeout" && typeof value === "number"
       ? { label: "Time limit", text: value % 60000 ? value / 1000 + " seconds" : value / 60000 + (value === 60000 ? " minute" : " minutes") }
-      : { label: humanKey(key), text: lines(value).join("\n"), code: key === "command" });
+      : { label: humanKey(key), text: lines(value).join("\n"), code: key === "command" || key === "item/command" });
+  if (files) {
+    details.push(...files.map(({ label, text, code }) => label + ":" + (code ? "\n" : " ") + text));
+    parts.push(...files);
+  }
   if (summaryKey && tool && tool !== summary) {
     details.unshift(tool);
     if (tool !== "Bash") parts.unshift({ label: "Tool", text: tool });
