@@ -2,16 +2,23 @@
 
 The desktop app lives in the Windows notification area. Its menu has:
 
-- **Open board**, for a chosen [project](projects.md). Clicking the icon opens
-  the last one.
-- **Status**: reservations, the [factory](factory.md) and [usage
-  windows](usage-limits.md)
-- **Reservations**: every [reservation](reservations.md), with Release, Cancel
-  or [Recover](recovery.md) as they apply. **Reserve** asks for one for the
-  operator.
-- **Projects**: register, archive and restore
+- Each active [project](projects.md), which opens its [board](board.md), with
+  the number of tasks in its Needs you row. The last one opened is bold.
+  Clicking the icon opens it.
+- **Pause factory** or **Resume factory**, with the number of
+  [workers](workers.md) running
+- Each [reservation](reservations.md): its app and who has it or waits for it.
+  Those that need recovery come first. Each has Release, Cancel or
+  [Recover](recovery.md) as they apply. A worker is shown by its task, and any
+  other session by its worktree folder.
+- **Reserve an app**, for the operator
 - A menu for each app whose [integration](integrations.md) has one
-- **Factory**: pause, resume and choose the default model
+- **More**
+  - **Status**: reservations with their session IDs, the [factory](factory.md)
+    and [usage windows](usage-limits.md)
+  - **Default model**
+  - **Projects**: register, archive and restore. An archived project's board
+    opens from here.
 - **Quit**, which is refused while work is running
 
 The menu is light or dark, as Windows was set when Tossup opened. It and the

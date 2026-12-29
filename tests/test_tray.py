@@ -4,6 +4,7 @@ import pytest
 
 from tossup.board import Board
 from tossup.core import Refused
+from tossup.projects import git
 from tossup.tray import Operator, reserve, resume, summary
 from tossup.workers import Factory
 
@@ -113,11 +114,13 @@ def test_factory_menu(project, monkeypatch):
     f = Factory(Board(p.c), cfg)
     op = Operator(f)
     monkeypatch.setattr(op, "background", lambda fn, key: fn())
-    items = {item.text: item for item in op.items(lambda: None, lambda: None)}
-    assert items["Open board"].default
-    toggle, models = items["Factory"].submenu
-    toggle(None)
+    items = {item.text: item for item in op.items(None, None)}
+    assert items["lab"].default
+    items["Resume factory"](None)
     assert not f.paused
+    f.active.add("run")
+    assert "Pause factory · 1 working" in [item.text for item in op.items(None, None)]
+    _, models, _ = items["More"].submenu
     [model] = models.submenu
     model(None)
     assert model.checked and json.loads(path.read_text()) == cfg
@@ -126,8 +129,6 @@ def test_factory_menu(project, monkeypatch):
 
 def test_project_boards_and_session_controls(project, monkeypatch):
     import ctypes
-
-    from tossup.projects import git
 
     p, root = project
     path = root.parent / "second"
@@ -139,12 +140,11 @@ def test_project_boards_and_session_controls(project, monkeypatch):
     opened = []
     assert c.acquire("owner", root, {"device": ""}) == "owned"
     assert c.acquire("waiting", root, {"device": ""}) == "queued"
-    items = {i.text: i for i in op.items(opened.append, lambda: None) if i.visible}
-    boards = {i.text: i for i in items["Open board"].submenu}
-    boards["Second & one"](None)
-    boards["lab"](None)
+    items = {i.text: i for i in op.items(opened.append, None)}
+    items["Second && one"](None)  # Windows shows one &.
+    items["lab"](None)
     assert opened == ["Second & one", "lab"]
-    owner, waiting, _ = items["Reservations"].submenu
+    owner, waiting = items["device: in use by main"], items["device: waiting, main"]
     cancel, _ = waiting.submenu
     cancel(None)
     assert c.acquire("waiting", root, {"device": ""}) == "queued"
@@ -163,6 +163,78 @@ def test_project_boards_and_session_controls(project, monkeypatch):
     with pytest.raises(Refused):
         recover(None)
     assert c.status()[0]["session"] == "owner"
+
+
+def test_menu_projects(project, monkeypatch):
+    p, root = project
+    b = Board(p.c)
+    op = Operator(Factory(b, {}))
+    monkeypatch.setattr(op, "background", lambda fn, key=None: fn())
+    opened = []
+    menu = lambda: {i.text: i for i in op.items(opened.append, None)}
+    bold = lambda: [i.text for i in menu().values() if i.default]
+    path = root.parent / "second"
+    git(root, "clone", str(root), str(path))
+    p.register("second", path)
+    names = [r["name"] for r in p.list()]
+    assert bold() == [names[0]]
+    op.last = names[1]
+    assert bold() == [names[1]]
+    # The same tasks as the board's Needs you row.
+    tasks = [b.add("lab", str(i)) for i in range(5)]
+    with p.c.transaction() as db:
+        for task, stage in zip(tasks, ("Needs you", "Review", "Stuck", "Working")):
+            db.execute("UPDATE tasks SET stage=? WHERE id=?", (stage, task))
+    assert "lab · 3 need you" in menu()
+    with p.c.transaction() as db:
+        for _ in range(2):
+            db.execute("INSERT INTO permissions(run,task,request) VALUES('r',?,'{}')", (tasks[3],))
+    assert "lab · 4 need you" in menu()
+    # An archived project moves under More, where its board still opens.
+    more = lambda: {i.text: i for i in menu()["More"].submenu.items[-1].submenu}
+    more()["Archive second"](None)
+    assert "second" not in menu()
+    more()["Open second"](None)
+    assert opened == ["second"]
+    op.last = "second"
+    assert bold() == [""]
+    more()["Restore second"](None)
+    assert "second" in menu()
+
+
+def test_menu_without_projects(tmp_path):
+    from tossup.core import Coordinator
+
+    op = Operator(Factory(Board(Coordinator(tmp_path / "db", {})), {}))
+    first, *rest = op.items(None, None)
+    assert first.text == "Register a project…" and first.default
+    assert "Reserve an app…" not in [i.text for i in rest]
+
+
+def test_menu_reservations(project):
+    p, root = project
+    c = p.c
+    c.servers.update(aux="other")
+    task = Board(c).add("lab", "Fix & <a>\nlight")
+    with c.transaction() as db:
+        db.execute("UPDATE tasks SET run='worker' WHERE id=?", (task,))
+    op = Operator(Factory(Board(c), {}))
+    shown = lambda: [i.text for i in op.items(None, None) if ": " in i.text]
+    c.acquire("worker", root, {"device": ""})
+    reserve(c, root, {"device": ""})
+    reserve(c, root, {"other": ""})
+    assert shown() == [
+        "device: in use by Fix && <a> light",
+        "device: waiting, you",
+        "other: ready for you",
+    ]
+    with pytest.raises(RuntimeError):
+        with c.operation("operator:other", "other"):
+            raise RuntimeError("lost")
+    assert shown()[0] == "other: needs recovery"
+    with c.transaction() as db:
+        db.execute("INSERT INTO requests VALUES('merge-5',?,'{}','merging','5','t')", (str(root),))
+    assert shown()[-1] == "Merging: main"
 
 
 def test_factory_and_task_notifications(project):

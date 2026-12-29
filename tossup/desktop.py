@@ -198,18 +198,12 @@ def desktop(home, c, settings):
         )
     )
 
-    last_project = None
-
     def show(project=None):
-        nonlocal last_project
+        project = project or operator.current(factory.board.projects.list())
         if project is None:
-            projects = factory.board.projects.list()
-            if not projects:
-                operator.background(operator.register, "register")
-                return
-            active = [p["name"] for p in projects if not p["archived"]]
-            project = last_project or (active or [projects[0]["name"]])[0]
-        last_project = project
+            operator.background(operator.register, "register")
+            return
+        operator.last = project
         query = urlencode({"project": project})
         webbrowser.open(f"http://127.0.0.1:{port}/?{query}#{key}")
 

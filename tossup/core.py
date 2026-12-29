@@ -70,7 +70,11 @@ class Coordinator:
                 dict(r, targets=json.loads(r["targets"]))
                 for r in db.execute(
                     "SELECT "
-                    + ("ticket," if tickets else "")
+                    + (
+                        "ticket,EXISTS(SELECT 1 FROM calls c WHERE c.session=requests.session AND c.interrupted) AS interrupted,"
+                        if tickets
+                        else ""
+                    )
                     + "session,root,targets,phase, CASE WHEN EXISTS(SELECT 1 FROM calls c WHERE c.session=requests.session AND c.interrupted)"
                     + " THEN 'Interrupted call. The operator must check the application and use Recover'"
                     + " WHEN EXISTS(SELECT 1 FROM calls c WHERE c.session=requests.session AND c.proof!='' AND c.turn='')"

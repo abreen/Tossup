@@ -43,7 +43,7 @@ A scene that the operator has open in another Blender is refused. So is any new
 reservation while a Blender shows no file, since it could be anything. One that
 appears later does not stop the owner's calls or release, unless it shows the
 same scene. The operator can close it, or let Tossup take it over by giving its
-process ID under **Reserve** in the tray. Save or revert the scene first if
+process ID under **Reserve an app** in the tray. Save or revert the scene first if
 Tossup asks.
 
 **Open for myself** in the tray reserves Blender and opens a scene for the

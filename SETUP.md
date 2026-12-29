@@ -109,7 +109,7 @@ Agents use three Tossup tools:
 | `wait` | Keep waiting in the queue |
 | `release` | Hand over, or leave the queue. An integration saves first. |
 
-Ending a session also releases its apps, except in Antigravity. To use an app yourself, choose **Reservations > Reserve** in the tray. You wait in the same queue.
+Ending a session also releases its apps, except in Antigravity. To use an app yourself, choose **Reserve an app** in the tray. You wait in the same queue.
 
 Tossup shows a Windows notification when an app changes hands or needs you, and when tasks or the factory change. To mute them, open **System > Notifications** in Windows Settings and choose Tossup.
 
@@ -143,7 +143,7 @@ Tested with Claude Code 2.1.334, Codex 0.179 and Antigravity CLI 1.6.4. Tossup's
 
 ## Add a project
 
-Choose **Projects > Register** in the tray, or:
+Choose **More > Projects > Register** in the tray, or:
 
 ```powershell
 & $tool register Acme C:\Acme\game .blend .png
@@ -191,10 +191,10 @@ On the board, drag cards to order them. On a touch screen, press and hold first.
 
 ## When an app is stuck
 
-An interrupted call may still be running, so Tossup keeps the app reserved. The tray's **Status** says when this happens.
+An interrupted call may still be running, so Tossup keeps the app reserved. The tray then says that it needs recovery.
 
 1. Look at the app. Wait for it to finish, and save your work.
-2. In the tray, open **Reservations**, pick the session and choose **Recover**.
+2. In the tray, open that app's line and choose **Recover**.
 
 Recover only clears the reservation. It does not check or save anything. For a session that crashed while waiting, choose **Cancel**.
 

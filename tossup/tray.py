@@ -155,6 +155,38 @@ def form(action, fields):
     return result
 
 
+def held(r):
+    return bool(r) and r["phase"] in ("owned", "busy", "releasing")
+
+
+def stuck(r):
+    return bool(r) and bool(r["phase"] == "recovery" or r["interrupted"])
+
+
+def describe(r, workers):
+    """A reservation, for the menu and notifications. Session IDs mean nothing to a reader."""
+    names, folder = ", ".join(r["targets"]), Path(r["root"]).name
+    if r["phase"] == "merging":
+        return f"Merging: {folder}"
+    if r["phase"] == "switching":
+        return f"Changing worktree: {folder}"
+    if stuck(r):
+        return f"{names}: needs recovery"
+    own = r["session"].partition(":")[0] == "operator"
+    who = "you" if own else workers.get(r["session"]) or folder
+    if r["phase"] == "queued":
+        return f"{names}: waiting, {who}"
+    if r["phase"] == "preparing":
+        return f"{names}: opening for {who}"
+    return f"{names}: ready for you" if own else f"{names}: in use by {who}"
+
+
+def label(text):
+    """Text for a menu item. Windows underlines the letter after a single &."""
+    text = " ".join(text.split())
+    return (text if len(text) <= 60 else text[:59] + "…").replace("&", "&&")
+
+
 def summary(lines):
     """A headline and the text under it. Windows shows four short lines there."""
     # XML allows no control characters, and a title can have any.
@@ -202,6 +234,7 @@ class Operator:
         self.loop_error = ""
         self.jobs = set()
         self.seen = None
+        self.last = None  # The project whose board was opened last.
         self.lock = threading.Lock()
 
     def background(self, fn, key=None):
@@ -238,14 +271,12 @@ class Operator:
     def changes(self):
         """What changed since the last call, for a notification. Other processes change
         reservations, so only the database shows them all."""
+        requests = {
+            r["ticket"]: r
+            for r in self.c.status(tickets=True)
+            if r["phase"] not in ("merging", "switching")
+        }
         with self.c.transaction() as db:
-            requests = {
-                r["ticket"]: dict(r, targets=json.loads(r["targets"]))
-                for r in db.execute(
-                    "SELECT *,EXISTS(SELECT 1 FROM calls c WHERE c.session=requests.session AND c.interrupted) AS interrupted"
-                    " FROM requests WHERE phase NOT IN ('merging','switching') ORDER BY rowid"
-                )
-            }
             tasks = {
                 r["id"]: dict(r) for r in db.execute("SELECT id,title,stage,run FROM tasks")
             }
@@ -278,23 +309,14 @@ class Operator:
             elif stage == "Backlog" and old == "Working":
                 routine.append(f"Returned to Backlog: {task['title']}")
 
-        def held(r):
-            return bool(r) and r["phase"] in ("owned", "busy", "releasing")
-
-        def stuck(r):
-            return bool(r) and bool(r["phase"] == "recovery" or r["interrupted"])
-
         workers = {t["run"]: t["title"] for t in tasks.values() if t["run"]}
         for ticket, r in requests.items():
-            old, names = old_requests.get(ticket), ", ".join(r["targets"])
-            if stuck(r) and not stuck(old):
-                urgent.append(f"{names}: needs recovery")
-            if held(r) and not held(old):
-                if r["session"].partition(":")[0] == "operator":
-                    routine.append(f"{names}: ready for you")
-                else:
-                    who = workers.get(r["session"]) or Path(r["root"]).name
-                    routine.append(f"{names}: in use by {who}")
+            old = old_requests.get(ticket)
+            if stuck(r):
+                if not stuck(old):
+                    urgent.append(describe(r, workers))
+            elif held(r) and not held(old):
+                routine.append(describe(r, workers))
         wanted = {name for r in requests.values() for name in r["targets"]}
         for ticket, r in old_requests.items():
             if ticket not in requests and held(r):
@@ -433,6 +455,12 @@ class Operator:
         temp.replace(path)
         self.factory.settings["default_model"] = name
 
+    def current(self, projects):
+        """The project that clicking the icon opens."""
+        names = [p["name"] for p in projects]
+        active = [p["name"] for p in projects if not p["archived"]]
+        return self.last if self.last in names else (active or names or [None])[0]
+
     def items(self, show, quit_app):
         f = self.factory
 
@@ -448,68 +476,72 @@ class Operator:
             with f.lock:
                 f.paused = not f.paused
 
+        def board(name, text, default=False):
+            return Item(label(text), lambda: show(name), default=default)
+
+        def archive(p, verb):
+            return self.action(
+                label(f"{verb} {p['name']}"),
+                lambda: f.board.projects.archive(p["name"], verb == "Archive"),
+            )
+
+        rows = self.c.status(tickets=True)
+        with self.c.transaction() as db:
+            workers = dict(db.execute("SELECT run,title FROM tasks WHERE run!=''").fetchall())
+            # The tasks in the board's Needs you row.
+            waiting = dict(
+                db.execute(
+                    "SELECT project,count(*) FROM tasks WHERE stage IN ('Needs you','Review','Stuck')"
+                    " OR id IN (SELECT task FROM permissions WHERE decision IS NULL) GROUP BY project"
+                ).fetchall()
+            )
         projects = f.board.projects.list()
-        if len(projects) > 1:
+        active = [p for p in projects if not p["archived"]]
+        archived = [p for p in projects if p["archived"]]
+        current = self.current(projects)
+        for p in active:
+            name, count = p["name"], waiting.get(p["name"])
+            text = f"{name} · {count} need{'s' if count == 1 else ''} you" if count else name
+            yield board(name, text, name == current)
+        if not active:
             yield Item(
-                "Open board",
-                Menu(
-                    *[
-                        Item(p["name"], lambda icon, item: show(item.text))
-                        for p in projects
-                    ]
-                ),
+                "Register a project…",
+                lambda: self.background(self.register, "register"),
+                default=current is None,
             )
-            # Clicking the icon opens the last project in this session.
-            yield Item("Open board", lambda: show(), visible=False, default=True)
-        else:
-            yield Item(
-                "Open board",
-                lambda: show() if projects else self.background(self.register),
-                default=True,
-            )
-        yield self.action("Status", self.status)
+        if current in [p["name"] for p in archived]:
+            yield Item("", lambda: show(current), visible=False, default=True)
         yield Menu.SEPARATOR
-        rows = {r["session"]: r for r in self.c.status(tickets=True)}
-        reservations = [
-            Item(
-                f"{r['phase']} · {s} · {Path(r['root']).name}",
-                Menu(*self.session_menu(r)),
-            )
-            for s, r in rows.items()
-        ]
+        text = "Resume factory" if f.paused else "Pause factory"
+        if working := len(f.active):
+            text += f" · {working} working"
+        yield Item(text, toggle)
+        yield Menu.SEPARATOR
+        for r in sorted(rows, key=lambda r: not stuck(r)):
+            yield Item(label(describe(r, workers)), Menu(*self.session_menu(r)))
         if self.c.servers:
-            reservations.append(self.action("Reserve…", self.reserve))
-        if reservations:
-            yield Item("Reservations", Menu(*reservations))
-        yield Item(
-            "Projects",
-            Menu(
-                self.action("Register…", self.register),
-                *(
-                    self.action(
-                        ("Restore " if p["archived"] else "Archive ") + p["name"],
-                        lambda project=p: f.board.projects.archive(
-                            project["name"], not project["archived"]
-                        ),
-                    )
-                    for p in projects
-                ),
-            ),
-        )
+            yield self.action("Reserve an app…", self.reserve)
+        yield Menu.SEPARATOR
+        own = {r["session"]: r for r in rows}
         for name, app in self.c.apps.items():
             if hasattr(app, "tray"):
-                yield app.tray(self, name, rows.get("operator:" + name))
+                yield app.tray(self, name, own.get("operator:" + name))
+        yield Menu.SEPARATOR
         choices = [choice(k, v) for k, v in f.settings.get("models", {}).items()]
+        manage = [self.action("Register…", self.register)]
+        manage += [archive(p, "Archive") for p in active]
+        for p in archived:
+            manage += [board(p["name"], f"Open {p['name']}"), archive(p, "Restore")]
         yield Item(
-            "Factory",
+            "More",
             Menu(
-                Item("Resume" if f.paused else "Pause", toggle),
+                self.action("Status", self.status),
                 Item(
                     "Default model",
                     Menu(*choices) if choices else None,
                     enabled=bool(choices),
                 ),
+                Item("Projects", Menu(*manage)),
             ),
         )
-        yield Menu.SEPARATOR
         yield Item("Quit", quit_app)

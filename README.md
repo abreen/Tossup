@@ -18,7 +18,7 @@ For example, say you're making an open source game. Claude Code is modeling a tr
 
 ## See who has what
 
-![The tray menu lists which session owns each app and which is waiting](docs/tray.png)
+![The tray menu lists projects, who has each app and who is waiting](docs/tray.png)
 
 One owner at a time. Everyone else waits in line. No handoff while a call is unfinished.
 
