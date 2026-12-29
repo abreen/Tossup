@@ -131,6 +131,9 @@ test("history keeps agent writing distinct from actions, including identical wor
     ["Your reply", "Keep the lock."], ["", "Agent resumed work"],
   ]);
   expect(historyItems([row("operator", "Created")])[0].message).toBe("You created the task");
+  // Sent back to the queue without instructions.
+  expect(historyItems([row("factory", "Started"), row("operator", "Resume ")]).map(item => [item.label, item.message]))
+    .toEqual([["", "You added the task to the queue"], ["", "Agent resumed work"]]);
   expect(historyItems([row("operator", "Resume Retry"), row("factory", "Review ")])[1].label)
     .toBe("Your instructions");
   // Older reports carry no label. Short events do not either, and stay events.

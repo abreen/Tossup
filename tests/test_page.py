@@ -950,6 +950,45 @@ def test_task_that_fails_to_load_keeps_the_page_margin(tossup):
     assert page.locator("#task .error").bounding_box()["x"] == 27
 
 
+@pytest.mark.parametrize("width", [390, 860, 1440])
+def test_every_box_sits_beside_its_buttons_alike(tossup, width):
+    places = []
+    for name in fields(tossup):
+        if name == "#description":
+            continue
+        page = tossup.page
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_timeout(200)
+        box, = boxes(page, ".decision .editor")
+        buttons = boxes(page, ".decision .buttons")[0]
+        # Buttons differ in width, so the box may end sooner or later. Nothing else may differ.
+        places.append((box[0], box[3] - box[1], buttons[2], buttons[0] - box[2] if width > 700 else box[2], buttons[1] - box[3]))
+        page.set_viewport_size({"width": 1440, "height": 900})
+    assert len(places) == 3 and places[1:] == [pytest.approx(places[0], abs=1)] * 2
+
+
+def test_stuck_task_returns_to_the_queue(tossup):
+    plain, told = tossup.add("Stuck", "Plain", "Told")
+    page = tossup.open()
+    page.locator("#waiting .card", has_text="Plain").click()
+    page.get_by_label("Instructions (optional)").wait_for()
+    page.get_by_role("button", name="Add to queue", exact=True).click()
+    page.locator("#task").wait_for(state="hidden")
+    assert tossup.order("Ready") == [plain]
+    tossup.sql("UPDATE tasks SET stage='Stuck' WHERE id=?", plain)
+    page.locator("#waiting .card", has_text="Plain").click()
+    page.locator("#log .event", has_text="You added the task to the queue").wait_for()
+    assert page.locator("#log .quote").count() == 0
+    page.keyboard.press("Escape")
+    tossup.sql("UPDATE tasks SET stage='Ready' WHERE id=?", plain)
+    page.locator("#waiting .card", has_text="Told").click()
+    page.get_by_label("Instructions (optional)").fill("Try again")
+    page.get_by_role("button", name="Add to queue", exact=True).click()
+    page.locator("#task").wait_for(state="hidden")
+    assert set(tossup.order("Ready")) == {plain, told}
+    assert tossup.sql("SELECT body FROM history WHERE task=? ORDER BY id DESC LIMIT 1", told) == [("Resume Try again",)]
+
+
 def test_details_start_below_the_question(tossup):
     tossup.add("Review", "One")
     page = tossup.open()
@@ -1538,7 +1577,7 @@ def test_a_codex_change_is_shown_in_full(tossup):
     page.locator("#waiting .card").click()
     page.locator(".code").first.wait_for()
     assert page.locator(".request").inner_text() == "Needs **write** access"
-    shown = page.locator(".columns.ask > div:last-child section").evaluate_all("all => all.map(part => [...part.children].map(node => node.textContent))")
+    shown = page.locator(".columns section").evaluate_all("all => all.map(part => [...part.children].map(node => node.textContent))")
     assert shown == [["Tool", "File Change"], ["Changed file", "C:\\Work\\_a_.py"], ["Changes", diff],
                      ["New file", "C:\\Work\\new.txt"], ["Contents", "hello\n"]]
     assert page.locator(".columns.ask b, .columns.ask strong").count() == 0

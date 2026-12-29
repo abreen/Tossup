@@ -288,8 +288,8 @@ export function historyItems(rows: Entry[]) {
     if (author === "operator") {
       if (kind === "Resume") {
         resuming = true;
-        label = question ? "Your reply" : "Your instructions";
-        message = text;
+        if (text) label = question ? "Your reply" : "Your instructions";
+        message = text || operatorEvents.Ready;
       } else if (kind === "Note") {
         label = "Your note";
         message = text;

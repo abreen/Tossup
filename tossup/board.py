@@ -639,7 +639,7 @@ CREATE TABLE IF NOT EXISTS usage_windows(
                     error = f"The agent ended without releasing {names}"
             stage = "Stuck" if error or stopped else r["report"] or "Needs you"
             if stage == "Review" and not tip:
-                stage, error = "Stuck", problem or "The agent submitted its work as it closed. Send it back to submit again"
+                stage, error = "Stuck", problem or "The agent submitted its work as it closed. Add it to the queue to submit again"
             if stage == "Backlog" and kept:
                 stage, error = "Needs you", kept
             if stage != "Review":
