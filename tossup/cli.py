@@ -410,6 +410,18 @@ def identify(c, meta):
     return row["session"], Path(row["root"])
 
 
+# Codex shows its agent only about the first 250 characters, so those have to be enough.
+INSTRUCTIONS = """Agents share this computer's apps. Acquire an app before using its own tools, and release it when done. While queued, call wait until owned. If refused, do what the message says. If it mentions recovery, stop and ask the operator.
+
+- The operator is the user, who runs Tossup from the tray. status shows the apps and who has them.
+- Acquire everything you need in one call. To change the set, release first.
+- Never end your turn while queued. release leaves the queue.
+- Once it is owned, call the app's own tools directly, from the worktree that acquired it.
+- Claim files that Git cannot merge with checkout before changing or creating them.
+- Release before you hand anything to the user.
+- If an app needs recovery, crashed or stopped answering, do not retry. Say what you were doing and what is unsaved. Factory workers ask with task_ask."""
+
+
 def server(c, key=None, root=None):
     """A key fixes one session for a worker. Otherwise each call names its session."""
     import asyncio
@@ -436,21 +448,24 @@ def server(c, key=None, root=None):
 
             return decorate
 
-    api = LocalTools("Tossup")
+    about = [a.instructions for a in c.apps.values() if hasattr(a, "instructions")]
+    api = LocalTools("Tossup", instructions="\n\n".join([INSTRUCTIONS, *about]))
     caller = ContextVar("caller", default=(key, root))
     who = caller.get
 
     @api.tool()
     def status() -> dict:
+        """The app behind each MCP server, every reservation, and this session's ID."""
         return dict(resources=c.servers, requests=c.status(), session=who()[0])
 
     @api.tool()
     def acquire(targets: dict[str, str | None], wait: float = 0) -> str:
-        """Map each resource to a checkout-relative target or an empty string. Null reserves a companion without opening it or authorizing calls. Retry queued requests with identical arguments."""
+        """Reserve shared apps before using their own tools. Map each resource to a checkout-relative target or an empty string. Null reserves a companion without opening it or authorizing calls. Retry queued requests with identical arguments."""
         return c.acquire(*who(), targets, wait)
 
     @api.tool()
     def wait(seconds: float = 10) -> str:
+        """Keep waiting for a queued reservation. Call again until it is owned."""
         key, root = who()
         for r in c.status(tickets=True):
             if r["session"] == key and Path(r["root"]) == Path(root).resolve():

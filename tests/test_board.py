@@ -159,7 +159,7 @@ def test_worker_with_an_open_call(project, monkeypatch, ended):
         "finished": ["Needs you "],
         "stopped": ["Stopped ", "Reserved device"],
         "left a subagent's call": [
-            "Stuck The agent ended without releasing device",
+            "Stuck Tossup could not confirm that the agent had finished with device",
             "Reserved device",
         ],
     }[ended]

@@ -241,3 +241,15 @@ def test_upgrade_keeps_interrupted_calls(tmp_path):
     assert c.status()[0]["active"] == 1
     c.finish("s", "app", "1", turn="first")
     c.release("s")
+
+
+def test_a_reservation_in_recovery_says_so(tmp_path):
+    c = Coordinator(tmp_path / "db", {"app": "device"})
+    c.acquire("s", tmp_path, {"device": ""})
+    with pytest.raises(RuntimeError, match="lost"):
+        with c.operation("s", "device"):
+            raise RuntimeError("lost")
+    with pytest.raises(Refused, match="use Recover"):
+        c.begin("s", "app", "1", tmp_path, turn="turn")
+    with pytest.raises(Refused, match="use Recover"):
+        c.release("s")

@@ -426,8 +426,11 @@ class Operator:
 
         def recover():
             question = (
-                f"Recover {session}?\n{row['root']}\n{row['reason']}\n\n"
-                "Have you checked the process, saved edits and confirmed no work remains in flight?"
+                f"Recover {', '.join(row['targets'])}?\nReserved by {Path(row['root']).name}\n\n"
+                "First look at each app:\n"
+                "• Let what it is doing finish, or stop it\n"
+                "• Save what you want to keep\n\n"
+                "Recover saves and closes nothing. The next in line can then use it."
             )
             # Yes/No, default No. The ticket must still identify this reservation.
             if ctypes.windll.user32.MessageBoxW(None, question, "Tossup", 0x134) == 6:

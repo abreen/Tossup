@@ -101,6 +101,7 @@ def switch(path):
 class Blender:
     # Seconds. A read has to answer well inside a client's hook deadline.
     read, write = 10, 60
+    instructions = "Blender: the target is an existing .blend file in the worktree. Tossup opens and saves it. Never start or close Blender yourself."
 
     def __init__(self, profile, exe, port=9876, arguments=()):
         self.state = Path(profile) / "blender.json"

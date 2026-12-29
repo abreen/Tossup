@@ -212,6 +212,10 @@ class Coordinator:
         row = db.execute(
             "SELECT * FROM requests WHERE session=?", (session,)
         ).fetchone()
+        if row and row["phase"] == "recovery":
+            raise Refused(
+                "This reservation needs recovery. Stop, and ask the operator to check the app and use Recover in the Tossup tray menu"
+            )
         if not row or row["phase"] != "owned":
             raise Refused("Acquire this resource in this session first")
         return Path(row["root"]), json.loads(row["targets"]), row["ticket"]

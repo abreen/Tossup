@@ -56,6 +56,7 @@ def hooks(client, settings, home):
 def draft_tool(api, board, who):
     @api.tool()
     def draft_task(title: str, brief: str, model: str = "") -> int:
+        """Add a task to this project's Backlog, for the operator to start."""
         return board.add(
             board.projects.find(who()[1])["name"], title, brief, model, "agent"
         )
@@ -72,6 +73,7 @@ def worker_tools(api, board, key, root):
 
     @api.tool()
     def task_read() -> dict:
+        """This worker's task and its history."""
         t = current()
         with board.c.transaction() as db:
             return dict(
@@ -86,6 +88,7 @@ def worker_tools(api, board, key, root):
 
     @api.tool()
     def task_note(text: str, files: list[str] | None = None) -> str:
+        """Add a note to the task, with images, recordings or text files from the worktree."""
         t = current()
         for file in files or []:
             board.attach(t["id"], root, file)
@@ -100,11 +103,13 @@ def worker_tools(api, board, key, root):
 
     @api.tool()
     def task_ask(question: str) -> str:
+        """Ask the operator, then stop. The reply starts the next run of this conversation."""
         board.report(key, "Needs you", question)
         return "Stop now. The operator can resume this session."
 
     @api.tool()
     def task_reject(reason: str) -> str:
+        """Return a task that cannot be done as written to the Backlog, then stop."""
         board.report(key, "Backlog", reason)
         return "Returned for editing"
 
@@ -116,6 +121,7 @@ def worker_tools(api, board, key, root):
 
     @api.tool()
     def approve(tool_name: str, input: dict, tool_use_id: str = "") -> dict:
+        """For Claude Code's own permission requests, not for agents."""
         decision, reason = board.ask(
             key, dict(tool=tool_name, input=input, id=tool_use_id)
         )

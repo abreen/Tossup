@@ -151,8 +151,12 @@ def test_project_boards_and_session_controls(project, monkeypatch):
     with pytest.raises(Refused):
         cancel(None)
     _, recover = owner.submenu
-    monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda *args: 7)
+    asked = []
+    monkeypatch.setattr(
+        ctypes.windll.user32, "MessageBoxW", lambda _, text, *rest: asked.append(text) or 7
+    )
     recover(None)
+    assert asked[0].startswith("Recover device?\nReserved by main\n")
     assert len(c.status()) == 2
     monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda *args: 6)
     recover(None)

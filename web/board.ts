@@ -116,7 +116,7 @@ export function stuckReason(task: Task): string {
 
 /** What the agent wrote about where its task is now. */
 export function report(task: Task): string {
-  if (wasStopped(task) || task.stage === "Stuck" && !task.report?.startsWith("Stuck ")) return "";
+  if (wasStopped(task) || task.stage === "Stuck" && !/^(Stuck|Needs you) /.test(task.report ?? "")) return "";
   // An earlier run can have left a report.
   if (["Stuck", "Needs you"].includes(task.stage) && (task.reported ?? 0) < (task.started ?? 0)) return "";
   if (task.stage === "Backlog" && (!task.report?.startsWith("Backlog ") ||
