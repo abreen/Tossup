@@ -315,7 +315,7 @@ class Coordinator:
 
     @contextmanager
     def operation(
-        self, session, resource, *companions, drop=(), temporary=(), expected=None
+        self, session, resource, *companions, temporary=(), expected=None
     ):
         with self.transaction() as db:
             root, targets, ticket = self.owner(db, session)
@@ -339,14 +339,11 @@ class Coordinator:
                 self.retarget(db, ticket, targets | dict.fromkeys(extra))
             self.phase(db, ticket, "busy")
         with self.protect(
-            ticket, "owned", targets if drop or extra else None, held=dict(targets)
+            ticket, "owned", targets if extra else None, held=dict(targets)
         ):
             if resource in self.apps:
                 self.apps[resource].verify(root, targets[resource])
             yield root, targets[resource]
-            for name in drop:
-                if targets.get(name) is None:
-                    targets.pop(name, None)
 
     def cancel(self, session, ticket):
         with self.transaction() as db:

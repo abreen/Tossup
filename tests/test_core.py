@@ -171,11 +171,11 @@ def test_upgrade_preserves_outstanding_call_and_queue(tmp_path):
     assert c.acquire("b", tmp_path, {"device": ""}) == "owned"
 
 
-def test_failed_stop_retains_quiet_companion(tmp_path):
+def test_failed_operation_retains_companion(tmp_path):
     c = Coordinator(tmp_path / "db", {"app": "device", "other": "quiet"})
     c.acquire("a", tmp_path, {"device": "", "quiet": None})
     with pytest.raises(TimeoutError):
-        with c.operation("a", "device", drop=("quiet",)):
+        with c.operation("a", "device", "quiet"):
             raise TimeoutError
     assert c.status()[0]["phase"] == "recovery"
     assert c.acquire("b", tmp_path, {"quiet": ""}) == "queued"
