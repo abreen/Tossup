@@ -21,6 +21,16 @@ The desktop app lives in the Windows notification area. Its menu has:
     opens from here.
 - **Quit**, which is refused while work is running
 
+A dot on the icon shows the most urgent state. It follows a change within a few
+seconds.
+
+| Dot | Meaning |
+| --- | --- |
+| Red | An app needs [recovery](recovery.md) |
+| Amber | A task is in the [board](board.md)'s Needs you row |
+| Green | A [worker](workers.md) is running, or an app is in use, by an agent or the operator |
+| None | Nothing is running. Requests may be waiting. |
+
 The menu is light or dark, as Windows was set when Tossup opened. It and the
 tray's windows follow each display's scaling.
 

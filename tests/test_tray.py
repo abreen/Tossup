@@ -5,7 +5,7 @@ import pytest
 from tossup.board import Board
 from tossup.core import Refused
 from tossup.projects import git
-from tossup.tray import Operator, reserve, resume, summary
+from tossup.tray import AMBER, GREEN, RED, Operator, board_icon, reserve, resume, summary
 from tossup.workers import Factory
 
 
@@ -239,6 +239,49 @@ def test_menu_reservations(project):
     with c.transaction() as db:
         db.execute("INSERT INTO requests VALUES('merge-5',?,'{}','merging','5','t')", (str(root),))
     assert shown()[-1] == "Merging: main"
+
+
+def test_icon_dot(project):
+    p, root = project
+    c, want = p.c, {"device": ""}
+    b = Board(c)
+    f = Factory(b, {})
+    op = Operator(f)
+    assert op.dot() is None
+    c.acquire("agent", root, want)
+    assert op.dot() == GREEN
+    c.acquire("next", root, want)
+    c.release("agent")
+    assert op.dot() is None  # Only a request is left.
+    c.release("next")
+    f.active.add("run")
+    assert op.dot() == GREEN
+    f.active.clear()
+    task = b.add("lab", "Build")
+    assert op.dot() is None
+    with c.transaction() as db:
+        db.execute("INSERT INTO permissions(run,task,request) VALUES('r',?,'{}')", (task,))
+    assert op.dot() == AMBER
+    with c.transaction() as db:
+        db.execute("DELETE FROM permissions")
+        db.execute("UPDATE tasks SET stage='Review' WHERE id=?", (task,))
+    assert op.dot() == AMBER
+    c.acquire("next", root, want)
+    assert op.dot() == AMBER
+    with pytest.raises(RuntimeError):
+        with c.operation("next", "device"):
+            raise RuntimeError("lost")
+    assert op.dot() == RED
+
+
+def test_icon_image():
+    from PIL import ImageColor
+
+    plain, dotted = board_icon(), board_icon(RED)
+    center, gap = (13, 50), (29, 50)  # The gap crosses the logo's stem.
+    assert plain.getpixel(center)[3] == 0 and plain.getpixel(gap)[3] == 255
+    assert dotted.getpixel(center) == (*ImageColor.getrgb(RED), 255)
+    assert dotted.getpixel(gap)[3] < 10
 
 
 def test_factory_and_task_notifications(project):

@@ -15,9 +15,10 @@ from .core import Refused
 from .projects import git
 
 Item, Menu = pystray.MenuItem, pystray.Menu
+RED, AMBER, GREEN = "#ff5a4f", "#ffb224", "#3ecf6e"
 
 
-def board_icon():
+def board_icon(dot=None):
     # The logo in the board's header, in white: its lines are 5 wide in a square of 22.3.
     scale = 256 / 22.3
     image = Image.new("RGBA", (256, 256), (255, 255, 255, 0))
@@ -25,6 +26,10 @@ def board_icon():
     for line in (((0, 3.1), (11, 3.1)), ((11, 3.1), (11, 21.7)), ((11, 3.1), (20.5, 12.7))):
         draw.line([(x * scale, y * scale) for x, y in line], fill="white", width=round(5 * scale))
     draw.circle((11 * scale, 3.1 * scale), 2.5 * scale, fill="white")
+    if dot:  # In the empty corner. A clear ring separates it from the logo.
+        center = (4.7 * scale, 17.6 * scale)
+        draw.circle(center, 6.3 * scale, fill=(255, 255, 255, 0))
+        draw.circle(center, 4.5 * scale, fill=dot)
     return image.resize((64, 64), Image.Resampling.LANCZOS)
 
 
@@ -332,6 +337,27 @@ class Operator:
                     routine.append(f"{', '.join(free)}: free")
         return urgent + routine
 
+    def waiting(self):
+        """How many tasks each project has in the board's Needs you row."""
+        with self.c.transaction() as db:
+            return dict(
+                db.execute(
+                    "SELECT project,count(*) FROM tasks WHERE stage IN ('Needs you','Review','Stuck')"
+                    " OR id IN (SELECT task FROM permissions WHERE decision IS NULL) GROUP BY project"
+                ).fetchall()
+            )
+
+    def dot(self):
+        """The color of the icon's dot: the most urgent thing the menu shows."""
+        rows = self.c.status(tickets=True)
+        if any(stuck(r) for r in rows):
+            return RED
+        if self.waiting():
+            return AMBER
+        if self.factory.active or any(r["phase"] != "queued" for r in rows):
+            return GREEN
+        return None
+
     def action(self, label, fn, enabled=True):
         return Item(label, lambda: self.background(fn), enabled=enabled)
 
@@ -499,13 +525,7 @@ class Operator:
         rows = self.c.status(tickets=True)
         with self.c.transaction() as db:
             workers = dict(db.execute("SELECT run,title FROM tasks WHERE run!=''").fetchall())
-            # The tasks in the board's Needs you row.
-            waiting = dict(
-                db.execute(
-                    "SELECT project,count(*) FROM tasks WHERE stage IN ('Needs you','Review','Stuck')"
-                    " OR id IN (SELECT task FROM permissions WHERE decision IS NULL) GROUP BY project"
-                ).fetchall()
-            )
+        waiting = self.waiting()
         projects = f.board.projects.list()
         active = [p for p in projects if not p["archived"]]
         archived = [p for p in projects if p["archived"]]

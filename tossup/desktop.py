@@ -238,6 +238,7 @@ def desktop(home, c, settings):
 
     def pump():
         next_refresh = 0
+        shown = None
         while not server.should_exit:
             try:
                 if time.monotonic() >= next_refresh:
@@ -249,6 +250,9 @@ def desktop(home, c, settings):
                     icon.update_menu()
                 if lines := operator.changes():
                     notify(lines)
+                if (dot := operator.dot()) != shown:
+                    icon.icon = board_icon(dot)
+                    shown = dot
                 operator.loop_error = ""
             except Exception as error:  # A busy database must not stop the queue.
                 operator.loop_error = f"Retrying after an error: {error}"
